@@ -142,6 +142,30 @@ fun copyJcefFiles(runtimeDir: File, log: org.gradle.api.logging.Logger) {
     log.lifecycle("JCEF: copied $copied missing file(s) into ${runtimeDir.name}")
 }
 
+// DESKTOP: -XX:+AutoCreateSharedArchive (see jvmArgs) only works on top of the JDK's base class archive,
+// and jlink leaves that out, so the packaged app never wrote metrolist.jsa and every start was a cold one.
+// jlink's own --generate-cds-archive needs bin/java, which Compose strips; so put the launcher in for
+// a moment, let it dump the archive for exactly this image, and take it out again.
+fun writeBaseCdsArchive(runtimeDir: File) {
+    val exe = if (System.getProperty("os.name").startsWith("Windows")) "java.exe" else "java"
+    val launcher = File(runtimeDir, "bin/$exe")
+    val borrowed = !launcher.exists()
+    if (borrowed) {
+        launcher.parentFile.mkdirs()
+        File(jbrLauncher.get().metadata.installationPath.asFile, "bin/$exe").copyTo(launcher)
+        launcher.setExecutable(true)
+    }
+    try {
+        val process = ProcessBuilder(launcher.absolutePath, "-Xshare:dump").redirectErrorStream(true).start()
+        val output = process.inputStream.bufferedReader().readText()
+        val archive = runtimeDir.walkTopDown().firstOrNull { it.name == "classes.jsa" }
+        check(process.waitFor() == 0 && archive != null) { "no base CDS archive:\n$output" }
+        logger.lifecycle("CDS: base archive ${archive!!.length() / 1048576} MB")
+    } finally {
+        if (borrowed) launcher.delete()
+    }
+}
+
 tasks.withType<org.jetbrains.compose.desktop.application.tasks.AbstractJLinkTask>().configureEach {
     doLast {
         val out = destinationDir.get().asFile
@@ -149,6 +173,7 @@ tasks.withType<org.jetbrains.compose.desktop.application.tasks.AbstractJLinkTask
         val root = sequenceOf(out).plus(out.listFiles().orEmpty().asSequence())
             .firstOrNull { File(it, "bin/jcef.dll").isFile || File(it, "lib/libjcef.so").isFile }
         if (root != null) copyJcefFiles(root, logger) else logger.warn("JCEF: no jcef library in ${out}")
+        writeBaseCdsArchive(root ?: out)
     }
 }
 
