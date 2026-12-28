@@ -68,15 +68,16 @@ internal class DesktopStreamProxy(
         bufferFor(videoId, info)
     }
 
-    private fun bufferFor(videoId: String, info: ResolvedStreamInfo): StreamBuffer? = synchronized(buffers) {
-        buffers[videoId]?.let { existing ->
-            if (existing.isHealthy) {
-                buffers.remove(videoId)
-                buffers[videoId] = existing
-                return existing
-            }
+    /** A song whose download failed starts over with a new stream URL when it is played again. */
+    private fun dropFailedBuffer(videoId: String) = synchronized(buffers) {
+        if (buffers[videoId]?.isHealthy == false) {
             buffers.remove(videoId)?.close()
+            resolvedStreams.remove(videoId)
         }
+    }
+
+    private fun bufferFor(videoId: String, info: ResolvedStreamInfo): StreamBuffer? = synchronized(buffers) {
+        buffers[videoId]?.let { buffers.remove(videoId); buffers[videoId] = it; return it }
         val created = runCatching {
             StreamBuffer(videoId, httpClient, info, refresh = {
                 resolvedStreams.remove(videoId)
@@ -110,6 +111,7 @@ internal class DesktopStreamProxy(
                 return
             }
 
+            dropFailedBuffer(videoId)
             val info = resolvedStreams[videoId]?.takeIf { !it.isExpired() }
                 ?: runBlocking(Dispatchers.IO) { resolve(videoId) }
                     ?.also { resolvedStreams[videoId] = it }
@@ -207,6 +209,10 @@ internal class DesktopStreamProxy(
         if (exchange.requestMethod.equals("HEAD", ignoreCase = true)) {
             exchange.responseHeaders.set("Content-Length", (to - from + 1).toString())
             exchange.sendResponseHeaders(status, -1)
+            return
+        }
+        if (!buffer.awaitData(from)) {
+            exchange.sendResponseHeaders(502, -1)
             return
         }
         exchange.sendResponseHeaders(status, to - from + 1)

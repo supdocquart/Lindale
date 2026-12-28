@@ -38,7 +38,8 @@ internal class StreamBuffer(
     @Volatile private var wantedBlock = 0
     @Volatile private var closed = false
     @Volatile private var failure: String? = null
-    val isHealthy: Boolean get() = failure == null && !closed && !info.isExpired()
+    // An expired URL is no reason to drop it: the download loop refreshes the URL, a finished song needs none.
+    val isHealthy: Boolean get() = failure == null && !closed
     private val startedAt = System.nanoTime()
 
     init {
@@ -150,6 +151,21 @@ internal class StreamBuffer(
         synchronized(lock) { lock.notifyAll() }
     }
 
+    /** Waits for the block at [position]. False when the download failed: the player must get an error, not silence. */
+    fun awaitData(position: Long): Boolean {
+        val block = (position / BLOCK_SIZE).toInt()
+        wantedBlock = block
+        synchronized(lock) {
+            val waitUntil = System.currentTimeMillis() + READ_TIMEOUT_MS
+            while (!have.get(block) && !closed && failure == null) {
+                val left = waitUntil - System.currentTimeMillis()
+                if (left <= 0) return false
+                lock.wait(left)
+            }
+            return have.get(block) && !closed
+        }
+    }
+
     /**
      * Writes bytes [from]..[to] (inclusive) to [out] as they arrive. Returns normally when done; throws IOException
      * when the player hung up (seek, track change) or the download failed.
@@ -160,17 +176,7 @@ internal class StreamBuffer(
         val buffer = ByteArray(64 * 1024)
         while (position < end) {
             val block = (position / BLOCK_SIZE).toInt()
-            wantedBlock = block
-            synchronized(lock) {
-                val waitUntil = System.currentTimeMillis() + READ_TIMEOUT_MS
-                while (!have.get(block) && !closed && failure == null) {
-                    val left = waitUntil - System.currentTimeMillis()
-                    if (left <= 0) throw IOException("timed out waiting for block $block")
-                    lock.wait(left)
-                }
-            }
-            failure?.let { if (!have.get(block)) throw IOException(it) }
-            if (closed) throw IOException("closed")
+            if (!awaitData(position)) throw IOException(failure ?: "block $block not available")
             val blockEnd = ((block + 1) * BLOCK_SIZE).coerceAtMost(end)
             while (position < blockEnd) {
                 val n = synchronized(lock) {

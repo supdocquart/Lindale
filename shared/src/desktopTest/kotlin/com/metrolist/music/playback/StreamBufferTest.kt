@@ -87,6 +87,17 @@ class StreamBufferTest {
     }
 
     @Test
+    fun aRefusedStreamIsReportedInsteadOfWaitedFor() {
+        val good = buffer()
+        assertTrue(good.awaitData(0) && good.isHealthy)
+        good.close()
+        expireOn += 1..20
+        val refused = buffer()
+        assertTrue(!refused.awaitData(0) && !refused.isHealthy)
+        refused.close()
+    }
+
+    @Test
     fun anExpiredUrlIsRefreshedOnce() {
         expireOn += 1
         var refreshed = 0

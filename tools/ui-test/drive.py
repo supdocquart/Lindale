@@ -157,9 +157,8 @@ try:
         subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=90",
                         "-c:a", "aac", os.path.join(MUSIC, f"Lindale UI test [{vid}].m4a")], check=True)
         mark = len(log_text())
-        click(*rel(272, 196)); time.sleep(0.5)
-        if not wait_log(r"Playing downloaded file", 5, mark):
-            click(*rel(272, 196))
+        # Not another click on the result: that toggles pause when the stream did start.
+        key("Right", "Control_L"); time.sleep(1); key("Left", "Control_L")
         check("local file plays", wait_log(r"Playing downloaded file", 20, mark))
         time.sleep(4)
         sinks = subprocess.run(["pactl", "list", "short", "sink-inputs"], capture_output=True, text=True).stdout
