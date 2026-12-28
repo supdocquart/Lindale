@@ -80,7 +80,8 @@ fun DesktopPlayerScreen(
     state: BottomSheetState,
     positionState: MutableLongState,
     durationState: MutableLongState,
-    positionProvider: () -> Long,
+    // DESKTOP: nullable scrub position matching InlineLyricsView/Lyrics.
+    positionProvider: () -> Long?,
 ) {
     val playerConnection = LocalPlayerConnection.current ?: return
     val mediaMetadata by playerConnection.mediaMetadata.collectAsStateWithLifecycle()

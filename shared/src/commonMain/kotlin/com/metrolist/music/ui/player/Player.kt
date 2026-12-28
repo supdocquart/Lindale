@@ -701,11 +701,12 @@ fun BottomSheetPlayer(
     ) {
 
         // DESKTOP: desktop now-playing page instead of the phone portrait/landscape layouts + queue sheet.
+        // DESKTOP: pass nullable slider scrub position so Lyrics knows normal playback from active seeking.
         DesktopPlayerScreen(
             state = state,
             positionState = positionState,
             durationState = durationState,
-            positionProvider = { effectivePosition },
+            positionProvider = { sliderPosition },
         )
     }
 }
@@ -715,7 +716,8 @@ fun BottomSheetPlayer(
 fun InlineLyricsView(
     mediaMetadata: MediaMetadata?,
     showLyrics: Boolean,
-    positionProvider: () -> Long,
+    // DESKTOP: nullable scrub position matching Lyrics(sliderPositionProvider).
+    positionProvider: () -> Long?,
 ) {
     val playerConnection = LocalPlayerConnection.current ?: return
     val currentLyrics by playerConnection.currentLyrics.collectAsStateWithLifecycle(initialValue = null)

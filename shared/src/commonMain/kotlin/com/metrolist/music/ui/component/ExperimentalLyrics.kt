@@ -76,12 +76,15 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Velocity
@@ -308,10 +311,14 @@ fun ExperimentalLyrics(
     }
 
     var activeLineIndices by remember { mutableStateOf(emptySet<Int>()) }
+    // DESKTOP: track background line visibility in the coroutine loop so composition doesn't read currentPositionState per frame.
+    var visibleBgIndices by remember { mutableStateOf(emptySet<Int>()) }
     var scrollTargetIndex by rememberSaveable { mutableIntStateOf(-1) }
     var previousScrollActiveIndices by remember { mutableStateOf(emptySet<Int>()) }
     
-    var currentPositionState by remember { mutableLongStateOf(0L) }
+    val currentPositionState = remember { mutableLongStateOf(0L) }
+    val sharedTextMeasurer = rememberTextMeasurer(cacheSize = 128)
+    val pointerPositionState = remember { mutableStateOf<Offset?>(null) }
     var deferredCurrentLineIndex by rememberSaveable { mutableIntStateOf(0) }
     var lastPreviewTime by rememberSaveable { mutableLongStateOf(0L) }
     var isSeeking by remember { mutableStateOf(false) }
@@ -343,38 +350,33 @@ fun ExperimentalLyrics(
     }
 
     var lastMainMaxSeen by remember(lyrics, lines) { mutableIntStateOf(-1) }
-    var smoothPositionForSync by remember { mutableLongStateOf(0L) }
 
     val isPlaying by playerConnection.isPlaying.collectAsStateWithLifecycle()
 
     LaunchedEffect(lyrics, lines, isPlaying) {
         if (lyrics.isNullOrEmpty() || lines.isEmpty()) {
             activeLineIndices = emptySet()
+            visibleBgIndices = emptySet()
             return@LaunchedEffect
         }
         
-        var lastPlayerPos = playerConnection.player.currentPosition
-        var lastUpdateTime = System.currentTimeMillis()
+        // DESKTOP: see LyricsClock, the engine reports its position only every 200 ms.
+        val clock = com.metrolist.music.lyrics.LyricsClock(playerConnection.player.currentPosition, System.nanoTime())
         
         while (isActive) {
-            val now = System.currentTimeMillis()
+            val nowNanos = System.nanoTime()
             val sliderPosition = sliderPositionProvider()
             isSeeking = sliderPosition != null
             
             val position = if (isSeeking) {
-                sliderPosition!!
+                clock.jumpTo(sliderPosition!!, nowNanos)
+                sliderPosition
             } else {
-                val playerPos = playerConnection.player.currentPosition
-                if (playerPos != lastPlayerPos) {
-                    lastPlayerPos = playerPos
-                    lastUpdateTime = now
-                }
-                val elapsed = now - lastUpdateTime
-                lastPlayerPos + (if (playerConnection.player.isPlaying) elapsed else 0)
+                val player = playerConnection.player
+                clock.update(player.currentPosition, player.isPlaying, player.playbackParameters.speed, nowNanos)
             }
             
-            currentPositionState = position
-            smoothPositionForSync = position
+            currentPositionState.longValue = position
             
             val lyricsOffset = currentSong?.song?.lyricsOffset ?: 0
             val effectivePosition = position + lyricsOffset
@@ -402,6 +404,23 @@ fun ExperimentalLyrics(
                             newActiveIndices.add(j)
                             break
                         }
+                    }
+                }
+            }
+
+            val newBgVisible = mutableSetOf<Int>()
+            for (i in lines.indices) {
+                val entry = lines[i]
+                if (entry.isBackground) {
+                    val pairedMainIdx = (i - 1 downTo 0).firstOrNull { lines[it].isBackground == false } ?: -1
+                    val inGapWithMain = pairedMainIdx != -1 &&
+                        effectivePosition >= lines[pairedMainIdx].time &&
+                        effectivePosition <= entry.time
+                    if ((pairedMainIdx != -1 && newActiveIndices.contains(pairedMainIdx)) ||
+                        newActiveIndices.contains(i) ||
+                        inGapWithMain
+                    ) {
+                        newBgVisible.add(i)
                     }
                 }
             }
@@ -452,6 +471,7 @@ fun ExperimentalLyrics(
             
             previousScrollActiveIndices = scrollActiveIndices
             activeLineIndices = newActiveIndices
+            visibleBgIndices = newBgVisible
             // DESKTOP: pause per-frame updates when paused, polling every 250 ms so seeks still highlight.
             if (isPlaying || isSeeking) {
                 withFrameNanos { _ -> }
@@ -476,7 +496,8 @@ fun ExperimentalLyrics(
         }
     }
 
-    var userManualOffset by remember { mutableFloatStateOf(0f) }
+    val userManualOffsetState = remember { mutableFloatStateOf(0f) }
+    var userManualOffset by userManualOffsetState
     LaunchedEffect(lyrics, lines) {
         isAutoScrollEnabled = scrollLyrics
         userManualOffset = 0f
@@ -635,7 +656,7 @@ fun ExperimentalLyrics(
                     target =
                         findActiveLineIndices(
                             lines,
-                            currentPositionState + (currentSong?.song?.lyricsOffset ?: 0),
+                            currentPositionState.longValue + (currentSong?.song?.lyricsOffset ?: 0),
                         ).maxOrNull() ?: -1
                 }
                 if (target != -1) {
@@ -672,6 +693,20 @@ fun ExperimentalLyrics(
                     .fillMaxSize()
                     .fadingEdge(top = LYRICS_FADE_TOP_DP, bottom = LYRICS_FADE_BOTTOM_DP)
                     .clipToBounds()
+                    // DESKTOP: track cursor coordinates so hover updates immediately as lines scroll underneath.
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                when (event.type) {
+                                    PointerEventType.Enter, PointerEventType.Move ->
+                                        pointerPositionState.value = event.changes.firstOrNull()?.position
+                                    PointerEventType.Exit ->
+                                        pointerPositionState.value = null
+                                }
+                            }
+                        }
+                    }
                     .nestedScroll(remember {
                         object : NestedScrollConnection {
                             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
@@ -714,7 +749,10 @@ fun ExperimentalLyrics(
                     }
             ) {
                 val lyricsOffsetVal = (currentSong?.song?.lyricsOffset ?: 0).toLong()
-                val currentEffectivePosition = currentPositionState + lyricsOffsetVal
+                // DESKTOP: read playback position inside draw/progress lambdas instead of composition.
+                val effectivePositionProvider = remember(currentPositionState, lyricsOffsetVal) {
+                    { currentPositionState.longValue + lyricsOffsetVal }
+                }
                 
                 if (isLyricsProviderShown) {
                     val targetProviderBase = anchorY + (positions[0] ?: 0f) - with(density) { 32.dp.toPx() }
@@ -741,7 +779,7 @@ fun ExperimentalLyrics(
                         LaunchedEffect(isAutoScrollEnabled, targetOffset, isInitialLayout) {
                             if (isAutoScrollEnabled || isInitialLayout) frozenOffset.floatValue = targetOffset
                         }
-                        val animatedOffset by animateFloatAsState(
+                        val animatedOffsetState = animateFloatAsState(
                             targetValue = if (isAutoScrollEnabled) targetOffset else frozenOffset.floatValue,
                             animationSpec = if (isInitialLayout || !isAutoScrollEnabled) snap() 
                                             else {
@@ -754,43 +792,42 @@ fun ExperimentalLyrics(
                             modifier = Modifier.fillMaxWidth().layout { m, c -> 
                                 val p = m.measure(c.copy(maxHeight = Constraints.Infinity))
                                 layout(p.width, 0) { p.place(0, 0) }
-                            }.offset { IntOffset(0, (animatedOffset + userManualOffset).roundToInt()) }
+                            }.offset { IntOffset(0, (animatedOffsetState.value + userManualOffsetState.floatValue).roundToInt()) }
                         ) {
                             when (listItem) {
                                 is LyricsListItem.Indicator -> {
-                                    val visible =
-                                        isAutoScrollEnabled &&
-                                            currentEffectivePosition >= listItem.gapStartMs &&
-                                            currentEffectivePosition <= listItem.gapEndMs - 650L
-                                    IntervalIndicator(listItem.gapStartMs, listItem.gapEndMs - 650L, currentEffectivePosition, visible, expressiveAccent,
+                                    val visible by remember(listItem, isAutoScrollEnabled, lyricsOffsetVal) {
+                                        derivedStateOf {
+                                            val pos = currentPositionState.longValue + lyricsOffsetVal
+                                            isAutoScrollEnabled &&
+                                                pos >= listItem.gapStartMs &&
+                                                pos <= listItem.gapEndMs - 650L
+                                        }
+                                    }
+                                    IntervalIndicator(listItem.gapStartMs, listItem.gapEndMs - 650L, effectivePositionProvider, visible, expressiveAccent,
                                         Modifier.fillMaxWidth().onSizeChanged { itemHeights[listIndex] = it.height }.padding(horizontal = 24.dp).wrapContentWidth(Alignment.CenterHorizontally))
                                 }
                                 is LyricsListItem.Line -> {
                                     val index = listItem.index
                                     val item = listItem.entry
                                     val isActiveLine = activeLineIndices.contains(index)
-                                    val pairedMainLineIndex = if (item.isBackground) (index - 1 downTo 0).firstOrNull { lines.getOrNull(it)?.isBackground == false } ?: -1 else -1
-                                    
-                                    val isInGapWithMain = if (item.isBackground && pairedMainLineIndex != -1) {
-                                        val pairedMainLine = lines[pairedMainLineIndex]
-                                        currentEffectivePosition >= pairedMainLine.time && currentEffectivePosition <= item.time
-                                    } else false
-                                    
-                                    val bgVisible = item.isBackground && (activeLineIndices.contains(pairedMainLineIndex) || activeLineIndices.contains(index) || isInGapWithMain)
-                                    
-                                    LyricsLine(
-                                        index = index, item = item, isSynced = isSynced,
-                                        isActiveLine = isActiveLine,
-                                        bgVisible = bgVisible, isSelected = selectedIndices.contains(index),
-                                        isSelectionModeActive = isSelectionModeActive, currentPositionState = currentPositionState,
-                                        lyricsOffset = (currentSong?.song?.lyricsOffset ?: 0).toLong(),
-                                        playerConnection = playerConnection, lyricsTextSize = 36f, lyricsLineSpacing = 1.3f,
-                                        expressiveAccent = expressiveAccent, lyricsTextPosition = lyricsTextPosition,
-                                        respectAgentPositioning = respectAgentPositioning, isAutoScrollEnabled = isAutoScrollEnabled,
-                                        displayedCurrentLineIndex = deferredCurrentLineIndex, romanizeAsMain = romanizeAsMain,
-                                        enabledLanguages = enabledLanguages, romanizeLyrics = currentSong?.romanizeLyrics == true,
-                                        onSizeChanged = { itemHeights[listIndex] = it },
-                                        onClick = {
+                                    val bgVisible = item.isBackground && visibleBgIndices.contains(index)
+                                    val distanceFromCurrent = if (deferredCurrentLineIndex < 0) -1 else abs(index - deferredCurrentLineIndex).coerceAtMost(5)
+                                    val onLineSizeChanged = remember(listIndex) { { h: Int -> if (itemHeights[listIndex] != h) itemHeights[listIndex] = h } }
+                                    val isLineHovered = remember(listIndex, animatedOffsetState) {
+                                        {
+                                            val p = pointerPositionState.value
+                                            if (p == null) {
+                                                false
+                                            } else {
+                                                val top = animatedOffsetState.value + userManualOffsetState.floatValue
+                                                val h = itemHeights[listIndex] ?: 0
+                                                h > 0 && p.y >= top && p.y < top + h
+                                            }
+                                        }
+                                    }
+                                    val onLineClick: () -> Unit = remember(index, item, isSynced, isSelectionModeActive, changeLyrics, isGuest, scrollLyrics, currentSong?.song, lyricsOffsetVal) {
+                                        {
                                             if (isSelectionModeActive) {
                                                 if (selectedIndices.contains(index)) {
                                                     selectedIndices.remove(index)
@@ -802,7 +839,7 @@ fun ExperimentalLyrics(
                                                 LyricsSync.syncLineToNow(database, currentSong?.song, item.time, playerConnection.player.currentPosition)
                                             } else if (changeLyrics && !isGuest) {
                                                 if (item.time < playerConnection.player.duration + 30000L) {
-                                                    playerConnection.seekTo((item.time - (currentSong?.song?.lyricsOffset ?: 0)).coerceAtLeast(0))
+                                                    playerConnection.seekTo((item.time - lyricsOffsetVal).coerceAtLeast(0))
                                                 } else {
                                                     scrollTargetIndex = index
                                                     deferredCurrentLineIndex = index
@@ -810,13 +847,33 @@ fun ExperimentalLyrics(
                                                 isAutoScrollEnabled = scrollLyrics
                                                 lastPreviewTime = 0L
                                             }
-                                        },
-                                        onLongClick = {
+                                        }
+                                    }
+                                    val onLineLongClick: () -> Unit = remember(index, isSelectionModeActive) {
+                                        {
                                             if (!isSelectionModeActive) {
                                                 isSelectionModeActive = true
                                                 selectedIndices.add(index)
                                             }
                                         }
+                                    }
+                                    
+                                    LyricsLine(
+                                        index = index, item = item, isSynced = isSynced,
+                                        isActiveLine = isActiveLine,
+                                        bgVisible = bgVisible, isSelected = selectedIndices.contains(index),
+                                        isSelectionModeActive = isSelectionModeActive,
+                                        positionProvider = effectivePositionProvider,
+                                        textMeasurer = sharedTextMeasurer,
+                                        isHovered = isLineHovered,
+                                        lyricsTextSize = 36f, lyricsLineSpacing = 1.3f,
+                                        expressiveAccent = expressiveAccent, lyricsTextPosition = lyricsTextPosition,
+                                        respectAgentPositioning = respectAgentPositioning, isAutoScrollEnabled = isAutoScrollEnabled,
+                                        distanceFromCurrent = distanceFromCurrent, romanizeAsMain = romanizeAsMain,
+                                        enabledLanguages = enabledLanguages, romanizeLyrics = currentSong?.romanizeLyrics == true,
+                                        onSizeChanged = onLineSizeChanged,
+                                        onClick = onLineClick,
+                                        onLongClick = onLineLongClick
                                     )
                                 }
                             }

@@ -11,7 +11,8 @@ import org.jetbrains.compose.resources.pluralStringResource
 
 
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
+// DESKTOP: cache gradient Brushes across frames instead of allocating Brush + List on every draw.
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -24,67 +25,49 @@ fun Modifier.fadingEdge(
     right: Dp? = null,
     bottom: Dp? = null,
 ) = graphicsLayer(alpha = 0.99f)
-    .drawWithContent {
-        drawContent()
-        if (top != null) {
-            drawRect(
-                brush =
-                Brush.verticalGradient(
-                    colors =
-                    listOf(
-                        Color.Transparent,
-                        Color.Black,
-                    ),
-                    startY = 0f,
-                    endY = top.toPx(),
-                ),
-                blendMode = BlendMode.DstIn,
+    .drawWithCache {
+        val topBrush = top?.let {
+            Brush.verticalGradient(
+                colors = listOf(Color.Transparent, Color.Black),
+                startY = 0f,
+                endY = it.toPx(),
             )
         }
-        if (bottom != null) {
-            drawRect(
-                brush =
-                Brush.verticalGradient(
-                    colors =
-                    listOf(
-                        Color.Black,
-                        Color.Transparent,
-                    ),
-                    startY = size.height - bottom.toPx(),
-                    endY = size.height,
-                ),
-                blendMode = BlendMode.DstIn,
+        val bottomBrush = bottom?.let {
+            Brush.verticalGradient(
+                colors = listOf(Color.Black, Color.Transparent),
+                startY = size.height - it.toPx(),
+                endY = size.height,
             )
         }
-        if (left != null) {
-            drawRect(
-                brush =
-                Brush.horizontalGradient(
-                    colors =
-                    listOf(
-                        Color.Black,
-                        Color.Transparent,
-                    ),
-                    startX = 0f,
-                    endX = left.toPx(),
-                ),
-                blendMode = BlendMode.DstIn,
+        val leftBrush = left?.let {
+            Brush.horizontalGradient(
+                colors = listOf(Color.Black, Color.Transparent),
+                startX = 0f,
+                endX = it.toPx(),
             )
         }
-        if (right != null) {
-            drawRect(
-                brush =
-                Brush.horizontalGradient(
-                    colors =
-                    listOf(
-                        Color.Transparent,
-                        Color.Black,
-                    ),
-                    startX = size.width - right.toPx(),
-                    endX = size.width,
-                ),
-                blendMode = BlendMode.DstIn,
+        val rightBrush = right?.let {
+            Brush.horizontalGradient(
+                colors = listOf(Color.Transparent, Color.Black),
+                startX = size.width - it.toPx(),
+                endX = size.width,
             )
+        }
+        onDrawWithContent {
+            drawContent()
+            if (topBrush != null) {
+                drawRect(brush = topBrush, blendMode = BlendMode.DstIn)
+            }
+            if (bottomBrush != null) {
+                drawRect(brush = bottomBrush, blendMode = BlendMode.DstIn)
+            }
+            if (leftBrush != null) {
+                drawRect(brush = leftBrush, blendMode = BlendMode.DstIn)
+            }
+            if (rightBrush != null) {
+                drawRect(brush = rightBrush, blendMode = BlendMode.DstIn)
+            }
         }
     }
 
