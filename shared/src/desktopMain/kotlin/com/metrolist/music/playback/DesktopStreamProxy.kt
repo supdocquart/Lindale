@@ -44,8 +44,9 @@ internal class DesktopStreamProxy(
         .followSslRedirects(true)
         .build()
 
+    private val serverExecutor = Executors.newCachedThreadPool()
     private val server: HttpServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
-        executor = Executors.newCachedThreadPool()
+        executor = serverExecutor
         createContext("/stream/") { exchange ->
             handleStreamRequest(exchange)
         }
@@ -68,7 +69,14 @@ internal class DesktopStreamProxy(
     }
 
     private fun bufferFor(videoId: String, info: ResolvedStreamInfo): StreamBuffer? = synchronized(buffers) {
-        buffers[videoId]?.let { buffers.remove(videoId); buffers[videoId] = it; return it }
+        buffers[videoId]?.let { existing ->
+            if (existing.isHealthy) {
+                buffers.remove(videoId)
+                buffers[videoId] = existing
+                return existing
+            }
+            buffers.remove(videoId)?.close()
+        }
         val created = runCatching {
             StreamBuffer(videoId, httpClient, info, refresh = {
                 resolvedStreams.remove(videoId)
@@ -89,6 +97,7 @@ internal class DesktopStreamProxy(
     fun stop() {
         synchronized(buffers) { buffers.values.forEach { it.close() }; buffers.clear() }
         runCatching { server.stop(0) }
+        runCatching { serverExecutor.shutdownNow() }
     }
 
     private fun handleStreamRequest(exchange: HttpExchange) {

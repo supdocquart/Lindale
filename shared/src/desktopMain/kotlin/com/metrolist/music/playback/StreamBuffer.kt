@@ -38,6 +38,7 @@ internal class StreamBuffer(
     @Volatile private var wantedBlock = 0
     @Volatile private var closed = false
     @Volatile private var failure: String? = null
+    val isHealthy: Boolean get() = failure == null && !closed && !info.isExpired()
     private val startedAt = System.nanoTime()
 
     init {
