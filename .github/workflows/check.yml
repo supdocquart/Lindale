@@ -54,6 +54,13 @@ jobs:
         shell: pwsh
         run: ./gradlew.bat :desktop:createDistributable --no-configuration-cache --console=plain
 
+      # Before the check: YouTube sometimes refuses GitHub's servers, and the build is wanted then too.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Lindale-windows-test-build
+          path: desktop/build/compose/binaries/main/app/Lindale/
+          retention-days: 14
+
       - name: Start the app and check it
         shell: pwsh
         run: tools/ci/windows-check.ps1 -App desktop/build/compose/binaries/main/app/Lindale/Lindale.exe -Out windows-check
@@ -64,12 +71,6 @@ jobs:
           name: windows-check
           path: windows-check/
           retention-days: 7
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Lindale-windows-test-build
-          path: desktop/build/compose/binaries/main/app/Lindale/
-          retention-days: 14
 
   linux:
     runs-on: ubuntu-22.04
