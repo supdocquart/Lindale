@@ -77,6 +77,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import timber.log.Timber
 import java.io.File
 import java.io.ObjectInputStream
@@ -178,6 +180,11 @@ class DesktopPlayerConnection(
 
     // DESKTOP: the native player (libVLC today); every call to it goes through this interface.
     @Volatile private var engine: AudioEngine? = null
+    @Volatile private var released = false
+    @Volatile private var sleepTimerFadeFactor: Float = 1f
+    private var engineRebuildJob: Job? = null
+    private val engineMutex = Mutex()
+    @Volatile private var pendingResumeAfterRebuild = false
 
     // Declared before init {} runs initEngine(), which reads it.
     @Volatile
@@ -246,7 +253,13 @@ class DesktopPlayerConnection(
 
     override val service: MusicPlayerService = object : MusicPlayerService {
         override val playerVolume = MutableStateFlow(1f)
-        override val sleepTimer = SleepTimer(onExpired = { pause() })
+        override val sleepTimer = SleepTimer(
+            onExpired = { pause() },
+            onFadeVolume = { factor ->
+                sleepTimerFadeFactor = factor
+                applyVolume()
+            },
+        )
         override val isPlayerReady = MutableStateFlow(true)
     }
 
@@ -264,11 +277,13 @@ class DesktopPlayerConnection(
         // now runs on its own thread; every property above is already initialised at this point.
         Thread({
             try {
-                com.metrolist.music.platform.StartupTrace.span("player:vlc_init") { initEngine() }
+                com.metrolist.music.platform.StartupTrace.span("player:vlc_init") {
+                    if (!released) initEngine()
+                }
             } finally {
                 vlcReady.complete(Unit)
             }
-            applyVolume()
+            if (!released) applyVolume()
         }, "vlc-init").apply { isDaemon = true }.start()
 
         // Volume synchronization
@@ -453,23 +468,63 @@ class DesktopPlayerConnection(
     /** DESKTOP: Tempo & pitch / speed dialogs. Tempo changes live; an engine that cannot change pitch live is recreated at the same spot. */
     private fun applyPlaybackParameters(params: PlaybackParameters) {
         playbackParams = params
+        if (released) return
         val current = engine
-        if (current == null || current.setPlaybackParameters(params.speed, params.pitch)) return
-        val index = currentMediaItemIndex.value
-        val position = player.currentPosition
-        val wasActive = current.isPlaying || isPlaying.value
-        engine = null
-        current.release()
-        initEngine()
-        if (wasActive && index in player.itemsList.indices) playIndex(index, position)
+        if (engineRebuildJob?.isActive != true && current != null && current.setPlaybackParameters(params.speed, params.pitch)) {
+            return
+        }
+        if (current == null && engineRebuildJob?.isActive != true) return
+        engineRebuildJob?.cancel()
+        engineRebuildJob = ioScope.launch {
+            delay(250L)
+            var shouldPlay = false
+            var playAtIndex = -1
+            var playAtPos = 0L
+            engineMutex.withLock {
+                if (released) return@withLock
+                val latest = playbackParams
+                val cur = engine
+                if (cur != null && cur.setPlaybackParameters(latest.speed, latest.pitch)) {
+                    return@withLock
+                }
+                val index = currentMediaItemIndex.value
+                val position = player.currentPosition
+                val wasActive = pendingResumeAfterRebuild || cur?.isPlaying == true || isPlaying.value
+                if (wasActive) pendingResumeAfterRebuild = true
+                engine = null
+                cur?.release()
+                if (released) return@withLock
+                initEngine()
+                if (released) {
+                    engine?.release()
+                    engine = null
+                    return@withLock
+                }
+                if (engine != null) {
+                    applyVolume()
+                    if (wasActive && index in player.itemsList.indices) {
+                        shouldPlay = true
+                        playAtIndex = index
+                        playAtPos = position
+                    } else {
+                        pendingResumeAfterRebuild = false
+                    }
+                }
+            }
+            if (shouldPlay && !released && currentCoroutineContext().isActive && playAtIndex in player.itemsList.indices) {
+                pendingResumeAfterRebuild = false
+                playIndex(playAtIndex, playAtPos)
+            }
+        }
     }
 
     /** DESKTOP: the only place that pushes volume to VLC, with the loudness normalization gain applied. */
     private fun applyVolume() {
+        if (released) return
         val mp = engine ?: return
         val playerVolume = service.playerVolume.value.coerceIn(0f, 1f)
         val factor = if (normalizationEnabledCached) normalizationFactor else 1.0
-        val vlcVolume = (playerVolume * factor * 100).roundToInt().coerceIn(0, 200)
+        val vlcVolume = (playerVolume * sleepTimerFadeFactor.coerceIn(0f, 1f) * factor * 100).roundToInt().coerceIn(0, 200)
         runCatching { mp.setVolume(if (isMuted.value) 0 else vlcVolume) }
     }
 
@@ -491,11 +546,16 @@ class DesktopPlayerConnection(
     }
 
     private fun initEngine() {
+        if (released) return
         // Experimental: tools/mpv-dene.bat starts Lindale with LINDALE_ENGINE=mpv; VLC stays the fallback.
         val wantMpv = System.getenv("LINDALE_ENGINE").equals("mpv", ignoreCase = true)
         val created = (if (wantMpv) MpvEngine.create(EngineListener(), playbackParams.speed, playbackParams.pitch) else null)
             ?: VlcEngine.create(EngineListener(), playbackParams.speed, playbackParams.pitch)
             ?: return
+        if (released) {
+            runCatching { created.release() }
+            return
+        }
         Timber.i("Audio engine: %s", created.name)
         engine = created
         com.metrolist.music.ui.component.DownloadCenter.engine = createDownloadEngine()
@@ -509,10 +569,12 @@ class DesktopPlayerConnection(
     // properties declared below it are initialised.
     private inner class EngineListener : AudioEngine.Listener {
         override fun onBuffering() {
+            if (released) return
             if (!isPlaying.value) moveTo(PlaybackPhase.Buffering)
         }
 
         override fun onPlaying() {
+            if (released) return
             // DESKTOP: a successful start breaks the auto-skip error streak.
             consecutivePlaybackErrors = 0
             // Paused -> playing (not a track change or the end of buffering), like upstream's trigger.
@@ -520,25 +582,31 @@ class DesktopPlayerConnection(
             moveTo(PlaybackPhase.Playing)
         }
 
-        override fun onPaused() = moveTo(PlaybackPhase.Paused)
+        override fun onPaused() {
+            if (!released) moveTo(PlaybackPhase.Paused)
+        }
 
-        override fun onStopped() = moveTo(PlaybackPhase.Stopped)
+        override fun onStopped() {
+            if (!released) moveTo(PlaybackPhase.Stopped)
+        }
 
         override fun onLength(ms: Long) {
-            if (ms > 0L) player.internalDuration = ms
+            if (!released && ms > 0L) player.internalDuration = ms
         }
 
         override fun onEnded() {
+            if (released) return
             // The end of a song the user already skipped away from must not move the queue again.
             if (!generations.loadedIsCurrent()) {
                 Timber.d("Ignoring the end of a replaced song")
                 return
             }
             val generation = generations.current
-            ioScope.launch { if (generations.isCurrent(generation)) onTrackEndedNaturally() }
+            ioScope.launch { if (!released && generations.isCurrent(generation)) onTrackEndedNaturally() }
         }
 
         override fun onError(message: String) {
+            if (released) return
             if (!generations.loadedIsCurrent()) {
                 Timber.d("Ignoring an error of a replaced song: %s", message)
                 return
@@ -1065,11 +1133,13 @@ class DesktopPlayerConnection(
 
             // DESKTOP: libVLC is initialised in the background; wait for it before touching the player.
             vlcReady.await()
+            engineRebuildJob?.takeIf { it.isActive }?.join()
+            if (released) return@launch
 
             val localFile = com.metrolist.music.ui.component.DownloadCenter.localFile(videoId)
             if (localFile != null) {
                 val mp = engine
-                if (mp != null) {
+                if (mp != null && !released) {
                     if (!generations.load(generation)) return@launch
                     Timber.i("Playing downloaded file for %s", videoId)
                     applyVolume()
@@ -1099,7 +1169,7 @@ class DesktopPlayerConnection(
 
                 val proxyUrl = streamProxy.getStreamUrl(videoId)
                 val mp = engine
-                if (mp != null && generations.load(generation)) {
+                if (mp != null && !released && generations.load(generation)) {
                     applyVolume()
                     mp.load(proxyUrl, startPositionMs)
                 }
@@ -1289,7 +1359,10 @@ class DesktopPlayerConnection(
     }
 
     override fun play() {
+        if (released) return
         mutePause.onUserAction()
+        // A new track is already resolving and will call engine.load() once ready; do not resume the old media.
+        if (!generations.loadedIsCurrent() && playJob?.isActive == true) return
         // DESKTOP: play pressed while libVLC is still starting: playIndex waits for it.
         val mp = engine ?: run {
             if (player.mediaItemCount > 0) playIndex(currentMediaItemIndex.value, player.currentPosition)
@@ -1301,17 +1374,21 @@ class DesktopPlayerConnection(
             if (player.mediaItemCount > 0) {
                 playIndex(currentMediaItemIndex.value, player.currentPosition)
             }
-        } else {
+        } else if (generations.loadedIsCurrent()) {
             mp.play()
+        } else if (player.mediaItemCount > 0) {
+            playIndex(currentMediaItemIndex.value, player.currentPosition)
         }
     }
 
     override fun pause() {
+        if (released) return
         mutePause.onUserAction()
         engine?.pause()
     }
 
     override fun seekTo(position: Long) {
+        if (released) return
         val target = position.coerceAtLeast(0L)
         player.internalPosition = target
         engine?.seek(target)
@@ -1648,10 +1725,15 @@ class DesktopPlayerConnection(
 
     fun release() {
         // DESKTOP: runs on app close, so the last queue and position are written synchronously.
+        released = true
         recordListen(endedNaturally = false)
         saveQueueToDisk()
+        engineRebuildJob?.cancel()
+        queueJob?.cancel()
         playJob?.cancel()
-        engine?.release()
+        val mp = engine
+        engine = null
+        mp?.release()
         runCatching { streamProxy.stop() }
     }
 
@@ -1837,7 +1919,10 @@ class DesktopPlayerConnection(
         }
 
         override fun stop() {
-            runCatching { engine?.stop() }
+            generations.next()
+            queueJob?.cancel()
+            playJob?.cancel()
+            if (!released) runCatching { engine?.stop() }
             moveTo(PlaybackPhase.Idle)
         }
 

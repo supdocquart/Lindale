@@ -24,6 +24,8 @@ class ConnectivityObserver {
 
 class SleepTimer(
     private val onExpired: (() -> Unit)? = null,
+    // DESKTOP: fade out gain callback (0f..1f) invoked during the last 10 s before pausing.
+    private val onFadeVolume: ((Float) -> Unit)? = null,
 ) {
     private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
     private var timerJob: kotlinx.coroutines.Job? = null
@@ -58,26 +60,42 @@ class SleepTimer(
             val millis = minute * 60_000L
             val end = System.currentTimeMillis() + millis
             this.isActive = true
-            this.pauseWhenSongEnd = stopAfterCurrentSong
+            // DESKTOP: keep pauseWhenSongEnd false until the timer expires so earlier tracks keep playing.
+            this.pauseWhenSongEnd = false
             this.triggerTime = end
             this.remainingTime = millis
-            timerJob = scope.launchTimer(end)
+            timerJob = scope.launchTimer(end, stopAfterCurrentSong, fadeOut)
         }
     }
 
-    private fun kotlinx.coroutines.CoroutineScope.launchTimer(endTime: Long) =
+    private fun kotlinx.coroutines.CoroutineScope.launchTimer(
+        endTime: Long,
+        stopAfterCurrentSong: Boolean = false,
+        fadeOut: Boolean = false,
+    ) =
         launch {
             while (true) {
                 val left = endTime - System.currentTimeMillis()
                 if (left <= 0L) break
                 remainingTime = left
-                delay(500L)
+                // DESKTOP: fade volume over the last 10 s before pausing (not used with stopAfterCurrentSong).
+                if (fadeOut && !stopAfterCurrentSong && left <= FADE_OUT_DURATION_MS) {
+                    onFadeVolume?.invoke((left.toFloat() / FADE_OUT_DURATION_MS).coerceIn(0f, 1f))
+                    delay(200L)
+                } else {
+                    delay(500L)
+                }
             }
             remainingTime = 0L
             triggerTime = null
-            if (!pauseWhenSongEnd) {
+            if (stopAfterCurrentSong) {
+                pauseWhenSongEnd = true
+            } else if (!pauseWhenSongEnd) {
                 isActive = false
                 onExpired?.invoke()
+                // The player pauses in the background; full volume right away would be heard as a blip.
+                delay(1_000L)
+                onFadeVolume?.invoke(1f)
             }
         }
 
@@ -88,9 +106,14 @@ class SleepTimer(
         remainingTime = 0L
         triggerTime = null
         pauseWhenSongEnd = false
+        onFadeVolume?.invoke(1f)
     }
 
     fun cancel() = clear()
+
+    private companion object {
+        const val FADE_OUT_DURATION_MS = 10_000L
+    }
 }
 
 class CastConnectionHandler {

@@ -34,6 +34,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -296,6 +297,9 @@ fun ThinSlider(
     modifier: Modifier = Modifier,
     onValueChangeFinished: () -> Unit = {},
 ) {
+    // DESKTOP: pointerInput(Unit) captures the initial lambdas across duration/mute state changes.
+    val currentOnValueChange by rememberUpdatedState(onValueChange)
+    val currentOnValueChangeFinished by rememberUpdatedState(onValueChangeFinished)
     val hoverSource = remember { MutableInteractionSource() }
     val hovered by hoverSource.collectIsHoveredAsState()
     var dragging by remember { mutableStateOf(false) }
@@ -309,26 +313,26 @@ fun ThinSlider(
             .hoverable(hoverSource)
             .pointerInput(Unit) {
                 detectTapGestures { offset ->
-                    onValueChange((offset.x / size.width).coerceIn(0f, 1f))
-                    onValueChangeFinished()
+                    currentOnValueChange((offset.x / size.width).coerceIn(0f, 1f))
+                    currentOnValueChangeFinished()
                 }
             }
             .pointerInput(Unit) {
                 detectHorizontalDragGestures(
                     onDragStart = { offset ->
                         dragging = true
-                        onValueChange((offset.x / size.width).coerceIn(0f, 1f))
+                        currentOnValueChange((offset.x / size.width).coerceIn(0f, 1f))
                     },
                     onDragEnd = {
                         dragging = false
-                        onValueChangeFinished()
+                        currentOnValueChangeFinished()
                     },
                     onDragCancel = {
                         dragging = false
-                        onValueChangeFinished()
+                        currentOnValueChangeFinished()
                     },
                 ) { change, _ ->
-                    onValueChange((change.position.x / size.width).coerceIn(0f, 1f))
+                    currentOnValueChange((change.position.x / size.width).coerceIn(0f, 1f))
                 }
             },
     ) {
