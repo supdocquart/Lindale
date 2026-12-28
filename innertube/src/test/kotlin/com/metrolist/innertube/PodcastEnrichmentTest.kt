@@ -21,7 +21,8 @@ import org.junit.Test
 class PodcastEnrichmentTest {
     @Test
     fun `new episodes enrich missing artists and preserve linked or unresolved episodes`() = runBlocking {
-        val lookedUp = mutableListOf<String>()
+        // DESKTOP: the lookups run in parallel; a plain list sometimes lost one and the test failed.
+        val lookedUp = java.util.Collections.synchronizedList(mutableListOf<String>())
         val engine = MockEngine { request ->
             val response = when {
                 request.url.encodedPath.endsWith("/browse") -> browseResponse
