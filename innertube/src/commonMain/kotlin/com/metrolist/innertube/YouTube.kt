@@ -1056,12 +1056,8 @@ object YouTube {
                             (header?.secondSubtitle
                                 ?: response.header?.musicHeaderRenderer?.secondSubtitle)
                                 ?.runs
-                                ?.findLast {
-                                    it.text.any { c -> c.isDigit() } &&
-                                        !it.text.contains("view", ignoreCase = true) &&
-                                        !it.text.contains("hour", ignoreCase = true) &&
-                                        !it.text.contains("minute", ignoreCase = true)
-                                }?.text,
+                                ?.map { it.text }
+                                ?.let(PlaylistPage::songCountFromSubtitle),
                         thumbnail =
                             header?.thumbnail
                                 ?.musicThumbnailRenderer

@@ -17,6 +17,21 @@ data class PlaylistPage(
     val continuation: String?,
 ) {
     companion object {
+        /**
+         * DESKTOP: picks "8 songs" out of a header like "1M views • 8 songs • 45 minutes". Views, hours
+         * and minutes were only recognised in English, so in Turkish "45 dakika" became the song count:
+         * the liked-songs sync then always looked incomplete (8 of 45) and never removed anything.
+         * The length is always the last number, so with several numbers the one before it is the count.
+         */
+        fun songCountFromSubtitle(runs: List<String>): String? {
+            val numbers = runs.filter { text -> text.any(Char::isDigit) }
+            val notEnglishExtras = numbers.filterNot { text ->
+                listOf("view", "hour", "minute").any { text.contains(it, ignoreCase = true) }
+            }
+            if (notEnglishExtras.size < numbers.size) return notEnglishExtras.lastOrNull()
+            return numbers.getOrNull(numbers.size - 2) ?: numbers.lastOrNull()
+        }
+
         fun ownerFromDetailSubtitle(runs: List<Run>?): Artist? = ownerFromByline(runs?.splitBySeparator()?.getOrNull(1))
 
         fun ownerFromByline(runs: List<Run>?): Artist? =
