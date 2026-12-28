@@ -8,6 +8,13 @@
 - **Update check**: finds new (pre-)releases, shows "new version available" with formatted release notes and opens the download page
 - **Up to date with Metrolist** (main of 2026-11-03): library sync keeps local likes and songs and no longer brings back songs deleted on YouTube; songs hidden by the explicit/video filters no longer shift which song a list starts with; artist, owner and byline parsing fixes; "Remove from queue" in the queue menu; translated search section titles; playlist sort by artist then album; translation updates
 - **Playback**: InnerTubeX 0.11.6 (sturdier stream resolution, faster first play)
+- **Faster**: a clicked song starts right away while the queue loads behind it, the next song is fetched before the current one ends, packaged builds start quicker from the second start on, and Home no longer redraws itself while nothing moves
+- **Synced lyrics** light up on time instead of late, sweep instead of jumping, and stop redrawing while paused
+- **One Lindale at a time**: starting it again shows the running window
+- **Backups** no longer contain sign-ins, passwords and API keys, so you sign in again after restoring one; a failed restore no longer leaves the app without its library
+- Playback fixes: a song YouTube refuses shows an error and can be retried, seek bar and volume no longer act on an earlier song's length, sleep timer waits for its time before "stop after this song" and can fade out
+- Discord: a rejected sign-in is reported instead of retried forever, reconnecting no longer stalls
+- Library sync reads playlist song counts in every language (liked songs could be cut off)
 - **YouTube Music history**: songs played in Lindale show up in your YouTube Music history and recommendations (signed in, after the history duration)
 - **Shuffle** really reorders the queue (next/previous follow it) and turning it off restores the order, also after a restart; "Persistent shuffle" and "Shuffle playlist or album first" work
 - Player settings that did nothing on desktop now work: history duration, pause listen history, pause on mute, prevent duplicate tracks in queue, similar content, automatic sleep timer, image cache size
