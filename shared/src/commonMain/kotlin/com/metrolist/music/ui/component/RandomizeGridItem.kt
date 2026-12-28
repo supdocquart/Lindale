@@ -131,11 +131,14 @@ fun RandomizeGridItem(
         )
 
         // Loading Indicator overlay
-        Box(modifier = Modifier.alpha(loadingAlpha)) {
-            LoadingIndicator(
-                modifier = Modifier.size(48.dp),
-                color = MaterialTheme.colorScheme.onSecondaryContainer,
-            )
+        // DESKTOP: at alpha 0 the indicator kept animating, so Home was redrawn on every frame forever.
+        if (isLoading || loadingAlpha > 0f) {
+            Box(modifier = Modifier.alpha(loadingAlpha)) {
+                LoadingIndicator(
+                    modifier = Modifier.size(48.dp),
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+            }
         }
     }
 }
