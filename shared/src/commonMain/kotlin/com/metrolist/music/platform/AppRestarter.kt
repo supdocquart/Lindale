@@ -16,8 +16,13 @@ object AppRestarter {
     private const val JPACKAGE_APP_PATH = "jpackage.app-path"
     private const val CHILD_STARTUP_GRACE_MS = 1_500L
 
+    /** Runs before the new process starts, e.g. so it is not sent back to this one as "already running". */
+    @Volatile
+    var beforeRestart: () -> Unit = {}
+
     fun restart(): Nothing {
         try {
+            beforeRestart()
             val launcher = System.getProperty(JPACKAGE_APP_PATH)
                 ?.takeIf { it.isNotBlank() }
                 ?.let(::File)

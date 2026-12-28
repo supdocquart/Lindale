@@ -90,11 +90,15 @@ class BackupRestoreViewModel constructor(
                         it.buffered().zipOutputStream().use { outputStream ->
                             // DESKTOP: the settings file may be DPAPI-encrypted; backups must stay portable
                             // and must not carry the sign-in cookie or other secrets.
-                            val settingsBytes = EncryptedPreferencesSerializer.backupBytes(
-                                (context.filesDir / "datastore" / SETTINGS_FILENAME).readBytes()
-                            )
-                            outputStream.putNextEntry(ZipEntry(SETTINGS_FILENAME))
-                            outputStream.write(settingsBytes)
+                            // DESKTOP: skip settings entry on fresh installs where no preference file exists yet.
+                            val settingsFile = context.filesDir / "datastore" / SETTINGS_FILENAME
+                            if (settingsFile.exists()) {
+                                val settingsBytes = EncryptedPreferencesSerializer.backupBytes(
+                                    settingsFile.readBytes()
+                                )
+                                outputStream.putNextEntry(ZipEntry(SETTINGS_FILENAME))
+                                outputStream.write(settingsBytes)
+                            }
                             outputStream.putNextEntry(ZipEntry(ArtistNameAliases.BACKUP_FILENAME))
                             outputStream.write(ArtistNameAliases.serialize().encodeToByteArray())
                             database.checkpoint()
@@ -145,6 +149,7 @@ class BackupRestoreViewModel constructor(
             val restoreDbPath = context.getDatabasePath(restoreDbName).absolutePath
             val tempSettings = File(context.filesDir, "datastore/$SETTINGS_FILENAME.restore")
 
+            var databaseClosed = false
             runCatching {
                 Timber.tag("RESTORE").i("Starting restore from URI: $uri, clearAuthData: $clearAuthData")
 
@@ -239,6 +244,7 @@ class BackupRestoreViewModel constructor(
 
                 // 2. Close the database — all operations should be done by now
                 database.close()
+                databaseClosed = true
 
                 // 3. Swap DB files — staged copy to avoid corrupting the live DB
                 var dbSwapSucceeded = true
@@ -314,7 +320,8 @@ class BackupRestoreViewModel constructor(
                                 kotlinx.coroutines.withContext(Dispatchers.Main) {
                                     Toast.makeText(context, Res.string.restore_failed, Toast.LENGTH_SHORT).show()
                                 }
-                                return@launch
+                                deleteRestoreTempFiles(restoreDbPath, tempSettings)
+                                AppRestarter.restart()
                             }
                         } else {
                             val actualSettings = File(
@@ -333,11 +340,15 @@ class BackupRestoreViewModel constructor(
                     // 4. Restart — Room will open the swapped DB and run migrations if needed
                     // restart app
                     // DESKTOP: relaunch through AppRestarter so the restored library is visible again.
+                    deleteRestoreTempFiles(restoreDbPath, tempSettings)
                     AppRestarter.restart()
                 } else {
+                    // DESKTOP: database.close() already ran before the swap, so restart to reopen Room cleanly.
                     kotlinx.coroutines.withContext(Dispatchers.Main) {
                         Toast.makeText(context, Res.string.restore_failed, Toast.LENGTH_SHORT).show()
                     }
+                    deleteRestoreTempFiles(restoreDbPath, tempSettings)
+                    AppRestarter.restart()
                 }
             }.onFailure {
                 reportException(it)
@@ -345,13 +356,21 @@ class BackupRestoreViewModel constructor(
                 kotlinx.coroutines.withContext(Dispatchers.Main) {
                     Toast.makeText(context, Res.string.restore_failed, Toast.LENGTH_SHORT).show()
                 }
+                if (databaseClosed) {
+                    deleteRestoreTempFiles(restoreDbPath, tempSettings)
+                    AppRestarter.restart()
+                }
             }
 
-            File(restoreDbPath).delete()
-            File("$restoreDbPath-wal").delete()
-            File("$restoreDbPath-shm").delete()
-            tempSettings.delete()
+            deleteRestoreTempFiles(restoreDbPath, tempSettings)
         }
+    }
+
+    private fun deleteRestoreTempFiles(restoreDbPath: String, tempSettings: File) {
+        File(restoreDbPath).delete()
+        File("$restoreDbPath-wal").delete()
+        File("$restoreDbPath-shm").delete()
+        tempSettings.delete()
     }
 
     fun previewBackup(context: AppContext, uri: Any): BackupPreviewInfo {

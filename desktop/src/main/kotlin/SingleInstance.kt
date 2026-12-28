@@ -29,6 +29,7 @@ object SingleInstance {
         // A closing Lindale keeps the lock for a moment and no longer answers; wait for it, then go on.
         repeat(ATTEMPTS) {
             if (tryLock(File(dir, "instance.lock"))) {
+                com.metrolist.music.platform.AppRestarter.beforeRestart = ::closing
                 listen(portFile)
                 return true
             }
