@@ -7,6 +7,7 @@ import androidx.compose.ui.input.key.KeyEvent
 import com.metrolist.music.ui.component.GlobalSearch
 import androidx.compose.runtime.LaunchedEffect
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.drop
 import com.metrolist.music.platform.trimDesktopMemory
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.input.key.Key
@@ -39,6 +40,9 @@ fun main(args: Array<String>) {
     System.getenv("METROLIST_RENDER_API")?.takeIf { it.isNotBlank() }?.let { System.setProperty("skiko.renderApi", it) }
     // DESKTOP: stop AWT from erasing the window to white before Skia paints (white flash on start/resize).
     System.setProperty("sun.awt.noerasebackground", "true")
+    // DESKTOP: before the log is opened, or a second start would overwrite the running one's log.
+    // Dev runs keep their logs elsewhere and may run next to an installed Lindale.
+    if (System.getProperty("metrolist.logDir") == null && !SingleInstance.acquire()) return
     DebugLog.install()
     com.metrolist.music.platform.StartupTrace.mark("main_debuglog_ready")
     runApp()
@@ -80,6 +84,7 @@ private fun runApp() = application {
         .collectAsState(initial = false)
     val quit: () -> Unit = {
         // DESKTOP: Persist the window geometry before the player shuts down.
+        SingleInstance.closing()
         WindowStateStore.save(windowState)
         playerConnection.release()
         exitApplication()
@@ -123,6 +128,19 @@ private fun runApp() = application {
             }
         },
     ) {
+        // DESKTOP: Lindale was started again: come back from the tray, the mini player or the taskbar.
+        androidx.compose.runtime.LaunchedEffect(window) {
+            SingleInstance.showRequests.drop(1).collect {
+                com.metrolist.music.platform.MiniPlayerState.visible.value = false
+                windowShown = true
+                windowState.isMinimized = false
+                // Windows does not let a background program take the focus; briefly being on top does.
+                window.isAlwaysOnTop = true
+                window.toFront()
+                window.isAlwaysOnTop = false
+            }
+        }
+
         // DESKTOP: shortcuts are read before Compose focus handling; Window.onKeyEvent only saw keys
         // when a Compose element held focus, so most of them seemed dead.
         DisposableEffect(window) {
