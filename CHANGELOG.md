@@ -9,7 +9,7 @@
 - **Up to date with Metrolist** (main of 2026-11-03): library sync keeps local likes and songs and no longer brings back songs deleted on YouTube; songs hidden by the explicit/video filters no longer shift which song a list starts with; artist, owner and byline parsing fixes; "Remove from queue" in the queue menu; translated search section titles; playlist sort by artist then album; translation updates
 - **Playback**: InnerTubeX 0.11.6 (sturdier stream resolution, faster first play)
 - **Faster**: a clicked song starts right away while the queue loads behind it, the next song is fetched before the current one ends, packaged builds start quicker from the second start on, and Home no longer redraws itself while nothing moves
-- **Synced lyrics** light up on time instead of late, sweep instead of jumping, and stop redrawing while paused
+- **Synced lyrics** light up on time instead of late, sweep instead of jumping, scroll without the gaps between lines stretching, and stop redrawing while paused
 - **One Lindale at a time**: starting it again shows the running window
 - **Backups** no longer contain sign-ins, passwords and API keys, so you sign in again after restoring one; a failed restore no longer leaves the app without its library
 - Playback fixes: a song YouTube refuses shows an error and can be retried, seek bar and volume no longer act on an earlier song's length, sleep timer waits for its time before "stop after this song" and can fade out
