@@ -62,7 +62,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -441,6 +443,7 @@ class DesktopPlayerConnection(
                     if (length > 0L) {
                         player.internalDuration = length
                     }
+                    prefetchNextIfDue()
                 }
                 delay(200)
             }
@@ -859,21 +862,38 @@ class DesktopPlayerConnection(
     private fun identitySetOf(items: List<MediaItem>): Set<MediaItem> =
         java.util.Collections.newSetFromMap(java.util.IdentityHashMap<MediaItem, Boolean>()).apply { addAll(items) }
 
+    /** Loads the queue of the last [playQueue]; separate from [playJob], which starts one song. */
+    @Volatile
+    private var queueJob: Job? = null
+
     override fun playQueue(queue: Queue) {
         activeQueue = queue
         // DESKTOP: a new queue starts with a clean auto load more state.
         autoLoadMoreInFlight = false
+        queueJob?.cancel()
         playJob?.cancel()
-        playJob = ioScope.launch {
+        queueJob = ioScope.launch {
+            // DESKTOP: like upstream, the clicked song starts right away and the rest of the queue is put
+            // around it when it arrives. It used to wait for the whole radio list first (about 0.9 s).
+            val preload = queue.preloadItem?.toMediaItem()
             try {
-                moveTo(PlaybackPhase.Buffering)
-                queue.preloadItem?.let { preload ->
-                    mediaMetadata.value = preload
-                    player.internalDuration = (preload.duration.takeIf { it > 0 } ?: 0) * 1000L
+                if (preload != null) {
+                    unshuffledOrder = null
+                    originalQueueItems = emptySet()
+                    queueTitle.value = null
+                    player.setItemsInternal(listOf(preload), 0)
+                    playIndex(0)
+                } else {
+                    moveTo(PlaybackPhase.Buffering)
                 }
 
                 val status = queue.getInitialStatus()
+                currentCoroutineContext().ensureActive()
                 queueTitle.value = status.title
+                if (preload != null) {
+                    putQueueAround(preload, status)
+                    return@launch
+                }
                 val items = status.items
                 if (items.isEmpty()) {
                     moveTo(PlaybackPhase.Idle)
@@ -900,12 +920,73 @@ class DesktopPlayerConnection(
                 playIndex(startIndex, status.position)
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
+                if (preload != null) {
+                    // The song itself is playing (or shows its own error); only what comes after is missing.
+                    Timber.w(e, "Failed to load the queue around %s", preload.mediaId)
+                    return@launch
+                }
                 Timber.e(e, "Failed to load queue")
                 moveTo(
                     PlaybackPhase.Failed(
                         PlaybackException(PlaybackException.ERROR_CODE_REMOTE_ERROR, e.message ?: "Failed to load queue", e),
                     ),
                 )
+            }
+        }
+    }
+
+    /** Fills in the queue of the song [preload] that is already playing, without touching playback. */
+    private suspend fun putQueueAround(preload: MediaItem, status: Queue.Status) {
+        val added = player.itemsList.drop(1) // "play next" / "add to queue" pressed while it was loading
+        if (status.items.isEmpty() || player.itemsList.firstOrNull() !== preload || currentMediaItemIndex.value != 0) return
+        val start = status.items.indexOfFirst { it.mediaId == preload.mediaId }
+            .takeIf { it >= 0 } ?: status.mediaItemIndex.coerceIn(0, status.items.lastIndex)
+        // The loaded copy of the same song has more details (album, like state); a different one
+        // (YouTube sometimes swaps a video for its song version) must not replace what is playing.
+        val current = status.items[start].takeIf { it.mediaId == preload.mediaId } ?: preload
+        val items = status.items.toMutableList().also { it[start] = current; it.addAll(start + 1, added) }
+        originalQueueItems = identitySetOf(items)
+        val keepShuffle = shuffleModeEnabled.value &&
+            AppContext.Default.dataStore.get(PersistentShuffleAcrossQueuesKey, false)
+        if (keepShuffle) {
+            unshuffledOrder = items
+            player.setItemsInternal(shuffledAround(items, current), 0)
+        } else {
+            shuffleModeEnabled.value = false
+            player.setItemsInternal(items, start)
+        }
+        if (current !== preload) current.metadata?.let { mediaMetadata.value = it }
+        if (persistentQueueCached) saveQueueToDisk()
+    }
+
+    /**
+     * DESKTOP: gets the next song ready shortly before the current one ends (stream address and the
+     * first blocks), so the change does not have to wait for YouTube. Runs once per song.
+     */
+    @Volatile
+    private var prefetchedFor = -1L
+
+    private val prefetchBeforeEndMs = 20_000L
+
+    private fun prefetchNextIfDue() {
+        val generation = generations.current
+        if (prefetchedFor == generation || repeatMode.value == Player.REPEAT_MODE_ONE) return
+        val duration = player.internalDuration
+        if (duration <= 0L || duration - player.internalPosition > prefetchBeforeEndMs) return
+        prefetchedFor = generation
+        val items = player.itemsList
+        val current = currentMediaItemIndex.value
+        val next = items.getOrNull(current + 1)
+            ?: items.firstOrNull()?.takeIf { repeatMode.value == Player.REPEAT_MODE_ALL }
+            ?: return
+        val id = next.mediaId
+        if (id.isBlank() || id == items.getOrNull(current)?.mediaId) return
+        ioScope.launch {
+            if (com.metrolist.music.ui.component.DownloadCenter.localFile(id) != null) return@launch
+            resolveStream(id, next.metadata).onSuccess {
+                resolvedStreams[id] = it
+                streamProxy.prefetch(id, it)
+                Timber.d("Prefetched the next song (%s)", id)
             }
         }
     }

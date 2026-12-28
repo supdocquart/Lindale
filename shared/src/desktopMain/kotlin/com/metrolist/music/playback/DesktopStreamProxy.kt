@@ -62,6 +62,11 @@ internal class DesktopStreamProxy(
         listFiles()?.forEach { it.delete() }
     }
 
+    /** Starts downloading a song that will be played soon. */
+    fun prefetch(videoId: String, info: ResolvedStreamInfo) {
+        bufferFor(videoId, info)
+    }
+
     private fun bufferFor(videoId: String, info: ResolvedStreamInfo): StreamBuffer? = synchronized(buffers) {
         buffers[videoId]?.let { buffers.remove(videoId); buffers[videoId] = it; return it }
         val created = runCatching {
