@@ -137,6 +137,7 @@ class DiscordGateway(
         val ws = webSocket
         webSocket = null
         isOpen = false
+        _isRetrying = false
         activeWebSocketId = webSocketIdCounter.incrementAndGet()
         if (ws != null) {
             runCatching {
@@ -355,7 +356,8 @@ class DiscordGateway(
             )
             return
         }
-        if (!isOpen && webSocket == null) {
+        // DESKTOP: openSocket() clears webSocket on failure; keep handleClose running during reconnect retries.
+        if (!isOpen && webSocket == null && !_isRetrying) {
             return
         }
         isOpen = false

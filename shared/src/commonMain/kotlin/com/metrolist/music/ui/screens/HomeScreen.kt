@@ -1233,7 +1233,8 @@ fun HomeScreen(
                 }
 
                 // Show podcast sections FIRST when podcast chip is selected (fixed at top)
-                if (selectedChip?.title?.contains("Podcast", ignoreCase = true) == true) {
+                // DESKTOP: match podcast chip across shipped languages.
+                if (HomeViewModel.isPodcastChip(selectedChip)) {
                     // Show "Your Shows" section from official API
                     if (savedPodcastShows.isNotEmpty()) {
                         item(key = "00_your_shows_title") {
@@ -1313,8 +1314,8 @@ fun HomeScreen(
                     homeSections.filterIsInstance<HomeSection.HomePageSection>().forEach { section ->
                         val sectionData = homePage?.sections?.getOrNull(section.index)
                         // Skip if this section duplicates an official API section
-                        val skipTitles = listOf("your shows", "episodes for later", "podcast channels", "new episodes")
-                        if (sectionData?.title?.lowercase()?.let { title -> skipTitles.any { title.contains(it) } } == true) {
+                        // DESKTOP: match duplicate podcast sections across shipped languages.
+                        if (HomeViewModel.isDuplicatePodcastSection(sectionData)) {
                             return@forEach
                         }
                         sectionData?.let {
@@ -1580,10 +1581,10 @@ fun HomeScreen(
                                                                 }
                                                             } else if (itemIndex < pageItems.size) {
                                                                 val item = pageItems[itemIndex]
-                                                                val isPinned by database.speedDialDao
-                                                                    .isPinned(
-                                                                        item.id,
-                                                                    ).collectAsStateWithLifecycle(initialValue = false)
+                                                                // DESKTOP: reuse pinnedSpeedDialItems instead of opening a live Room flow per tile.
+                                                                val isPinned = remember(pinnedSpeedDialItems, item.id) {
+                                                                    pinnedSpeedDialItems.any { it.id == item.id }
+                                                                }
 
                                                                 Box(
                                                                     modifier =
@@ -1871,7 +1872,8 @@ fun HomeScreen(
                                         contentPadding = PaddingValues(horizontal = 16.dp),
                                         horizontalArrangement = Arrangement.spacedBy(16.dp),
                                     ) {
-                                        items(playlists) { item ->
+                                        // DESKTOP: key community playlist cards by playlist id.
+                                        items(playlists.distinctBy { it.playlist.id }, key = { "home_community_${it.playlist.id}" }) { item ->
                                             CommunityPlaylistCard(
                                                 item = item,
                                                 cardWidth = communityCardWidth,
@@ -2248,7 +2250,8 @@ fun HomeScreen(
                         is HomeSection.HomePageSection -> {
                             // Skip HomePageSection rendering when podcast chip is selected
                             // Podcast sections are handled separately with special UI
-                            if (selectedChip?.title?.contains("Podcast", ignoreCase = true) == true) {
+                            // DESKTOP: match podcast chip across shipped languages.
+                            if (HomeViewModel.isPodcastChip(selectedChip)) {
                                 return@forEach
                             }
                             val sectionData = homePage?.sections?.getOrNull(section.index)
@@ -2427,7 +2430,8 @@ fun HomeScreen(
 
                         HomeSection.MoodAndGenres -> {
                             // Skip MoodAndGenres when podcast chip is selected
-                            if (selectedChip?.title?.contains("Podcast", ignoreCase = true) == true) {
+                            // DESKTOP: match podcast chip across shipped languages.
+                            if (HomeViewModel.isPodcastChip(selectedChip)) {
                                 return@forEach
                             }
                             explorePage?.moodAndGenres?.let { moodAndGenres ->

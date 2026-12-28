@@ -43,7 +43,7 @@ private class DohResolver(private val builtin: InetAddressResolver) : InetAddres
     )
 
     override fun lookupByName(host: String, lookupPolicy: LookupPolicy): Stream<InetAddress> {
-        val name = host.lowercase().trimEnd('.')
+        val name = host.lowercase(java.util.Locale.ROOT).trimEnd('.')
         val forced = forcedSuffixes.any { name == it || name.endsWith(".$it") }
 
         if (!forced) {

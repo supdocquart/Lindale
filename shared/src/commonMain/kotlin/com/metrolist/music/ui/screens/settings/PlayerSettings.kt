@@ -738,9 +738,12 @@ fun PlayerSettings(
             }
         )
 
-        Spacer(modifier = Modifier.height(16.dp))
+        // DESKTOP: hide alarm settings until desktop alarm scheduling is implemented.
+        if (DesktopFeatures.ALARM) {
+            Spacer(modifier = Modifier.height(16.dp))
 
-        AlarmSettingsSection()
+            AlarmSettingsSection()
+        }
 
         Spacer(modifier = Modifier.height(27.dp))
 

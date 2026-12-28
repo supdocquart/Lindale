@@ -261,7 +261,8 @@ fun OnlinePlaylistScreen(
                         }
                     }
 
-                    itemsIndexed(filteredSongs) { index, (_, songItem) ->
+                    // DESKTOP: key rows by song id + original index so filtering doesn't recompose or break animations.
+                    itemsIndexed(filteredSongs, key = { _, (origIdx, songItem) -> "${songItem.id}_$origIdx" }) { index, (_, songItem) ->
                         val onCheckedChange: (Boolean) -> Unit = {
                             if (it) {
                                 selection.add(songItem.id)

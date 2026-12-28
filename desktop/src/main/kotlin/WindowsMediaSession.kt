@@ -66,7 +66,9 @@ class WindowsMediaSession(private val connection: PlayerConnection) {
         scope.launch {
             while (true) {
                 delay(5_000)
-                if (connection.mediaMetadata.value != null) runCatching { pushState(connection.isPlaying.value) }
+                if (connection.mediaMetadata.value != null && connection.isPlaying.value) {
+                    runCatching { pushState(true) }
+                }
             }
         }
     }

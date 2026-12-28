@@ -220,7 +220,8 @@ fun MetrolistApp(
         // DESKTOP: the search page's own bar is hidden behind the expanded player, so the title bar
         // keeps a field there too; it stays while its panel is open so the panel has an input.
         // isExpanded needs an exact match with the top bound, which a window resize can break; progress cannot.
-        val playerOpen = playerBottomSheetState.progress > 0.5f
+        // DESKTOP: derivedStateOf avoids recomposing the root Scaffold on every sheet animation frame.
+        val playerOpen by remember(playerBottomSheetState) { derivedStateOf { playerBottomSheetState.progress > 0.5f } }
         val showTitleSearch = currentTitleRes != null || playerOpen || searchOpen
         SideEffect { titleSearchShown.value = showTitleSearch }
 

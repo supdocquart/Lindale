@@ -583,12 +583,12 @@ class HomeViewModel constructor(
     private val _isLoadingMore = MutableStateFlow(false)
     fun loadMoreYouTubeItems(continuation: String?) {
         if (continuation == null || _isLoadingMore.value) return
-        val hideExplicit = context.dataStore.get(HideExplicitKey, false)
-        val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false)
-        val hideYoutubeShorts = context.dataStore.get(HideYoutubeShortsKey, false)
-
         viewModelScope.launch(Dispatchers.IO) {
             _isLoadingMore.value = true
+            // DESKTOP: read DataStore on IO instead of blocking the Compose UI thread.
+            val hideExplicit = context.dataStore.get(HideExplicitKey, false)
+            val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false)
+            val hideYoutubeShorts = context.dataStore.get(HideYoutubeShortsKey, false)
             val nextSections = YouTube.home(continuation).getOrNull() ?: run {
                 _isLoadingMore.value = false
                 return@launch
@@ -636,7 +636,8 @@ class HomeViewModel constructor(
             selectedChip.value = chip
 
             // Fetch podcast-specific data when podcasts chip is selected
-            if (chip.title.contains("Podcast", ignoreCase = true)) {
+            // DESKTOP: match podcast chip across shipped languages instead of English-only substring.
+            if (isPodcastChip(chip)) {
                 fetchPodcastData()
             }
         }
@@ -811,6 +812,64 @@ class HomeViewModel constructor(
                 isHomeDataLoaded = false
                 Timber.e(e, "Failed to load home data")
             }
+        }
+    }
+
+    companion object {
+        // DESKTOP: YouTube Music localizes chip and section titles with no language-neutral field,
+        // so match the podcast words across shipped languages in one shared helper.
+        private val PODCAST_CHIP_KEYWORDS = listOf(
+            "podcast", "pódcast", "podkast", "подкаст", "підкаст",
+            "بودكاست", "پادکست", "פודקאסט", "पॉडकास्ट", "পডকাস্ট",
+            "พอดแคสต์", "ポッドキャスト", "팟캐스트", "播客", "πόδκαστ", "πόντκαστ",
+        )
+
+        private val DUPLICATE_PODCAST_BROWSE_IDS = setOf("SE", "VLSE", "VLRDPN")
+
+        private val DUPLICATE_PODCAST_SECTION_TITLES = listOf(
+            "your shows", "jou programme", "عروضك", "sizin şoularınız", "আপনার শোগুলি",
+            "els teus programes", "vaše pořady", "deine sendungen", "tus programas", "tus shows",
+            "vos émissions", "os teus programas", "az ön műsorai", "acara anda", "i tuoi spettacoli",
+            "あなたの番組", "내 프로그램", "twoje seriale", "os teus shows", "seus programas",
+            "emisiunile tale", "ваши шоу", "รายการของคุณ", "programlarınız", "chương trình của bạn",
+            "您的节目", "你的節目",
+            "episodes for later", "episodes vir later", "الحلقات لاحقًا", "sonradan izləmək üçün epizodlar",
+            "পরবর্তীকালের জন্য পর্বগুলি", "episodis per a més tard", "epizody na později",
+            "folgen zum später anschauen", "episodios para más tarde", "episodios para luego",
+            "épisodes à venir", "episodios para máis tarde", "epizódok későbbre", "episode untuk nanti",
+            "episodi per dopo", "あとで聴く", "나중에 들을 에피소드", "epizody na później",
+            "episódios para mais tarde", "episoade pentru mai târziu", "сохраненные выпуски",
+            "epizode za kasneje", "ตอนที่บันทึกไว้ฟังทีหลัง", "daha sonraki bölümler",
+            "các tập để xem sau", "待播分集",
+            "podcast channels", "podcastkanale", "قنوات البودكاست", "podkast kanalları",
+            "подкаст канали", "পডকাস্ট চ্যানেল সমূহ", "canals de podcast", "podcastové kanály",
+            "podcast-kanäle", "canales de podcast", "chaînes de podcast", "canles de pódcast",
+            "podcast csatornák", "saluran podcast", "canali podcast", "ポッドキャストチャンネル",
+            "팟캐스트 채널", "kanały z podcastami", "canais de podcast", "canale de podcasturi",
+            "каналы подкастов", "podkast kanali", "ช่องพอดแคสต์",
+            "kênh podcast", "播客频道", "播客頻道",
+            "new episodes", "nuwe episodes", "حلقات جديدة", "yeni epizodlar", "নতুন পর্বগুলি",
+            "nou episodi", "nové epizody", "neue folgen", "nuevos episodios", "nouveaux épisodes",
+            "novos episodios", "új epizódok", "episode baru", "nuovi episodi", "新しいエピソード",
+            "새 에피소드", "nowe epizody", "novos episódios", "episoade noi", "новые выпуски",
+            "nove epizode", "ตอนใหม่", "yeni bölümler", "tập mới", "新分集",
+        )
+
+        fun isPodcastChip(chip: HomePage.Chip?): Boolean {
+            val title = chip?.title?.lowercase(java.util.Locale.ROOT) ?: return false
+            return PODCAST_CHIP_KEYWORDS.any { it in title }
+        }
+
+        fun isDuplicatePodcastSection(section: HomePage.Section?): Boolean {
+            if (section == null) return false
+            val browseId = section.endpoint?.browseId
+            if (browseId != null && (browseId in DUPLICATE_PODCAST_BROWSE_IDS ||
+                    browseId.startsWith("FEmusic_library_non_music_audio"))
+            ) {
+                return true
+            }
+            val title = section.title.lowercase(java.util.Locale.ROOT)
+            return DUPLICATE_PODCAST_SECTION_TITLES.any { it in title }
         }
     }
 }

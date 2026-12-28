@@ -175,31 +175,55 @@ private suspend fun initializeDesktopSettings(context: AppContext) {
             ?: "en",
     )
 
-    if (settings[ProxyEnabledKey] == true) {
-        val username = settings[ProxyUsernameKey].orEmpty()
-        val password = settings[ProxyPasswordKey].orEmpty()
-        val type = settings[ProxyTypeKey].toEnum(defaultValue = Proxy.Type.HTTP)
-
-        if (username.isNotEmpty() || password.isNotEmpty()) {
-            if (type == Proxy.Type.HTTP) {
-                YouTube.proxyAuth = Credentials.basic(username, password)
-            } else {
-                Authenticator.setDefault(
-                    object : Authenticator() {
-                        override fun getPasswordAuthentication(): PasswordAuthentication =
-                            PasswordAuthentication(username, password.toCharArray())
-                    },
-                )
-            }
-        }
-        runCatching {
-            settings[ProxyUrlKey]?.let {
-                YouTube.proxy = Proxy(type, it.toInetSocketAddress())
-            }
-        }
-    }
+    applyProxySettings(
+        ProxySettingsSnapshot(
+            enabled = settings[ProxyEnabledKey] == true,
+            typeRaw = settings[ProxyTypeKey],
+            url = settings[ProxyUrlKey],
+            username = settings[ProxyUsernameKey].orEmpty(),
+            password = settings[ProxyPasswordKey].orEmpty(),
+        ),
+    )
 
     YouTube.useLoginForBrowse = settings[UseLoginForBrowse] ?: true
+}
+
+private data class ProxySettingsSnapshot(
+    val enabled: Boolean,
+    val typeRaw: String?,
+    val url: String?,
+    val username: String,
+    val password: String,
+)
+
+private fun applyProxySettings(snapshot: ProxySettingsSnapshot) {
+    if (!snapshot.enabled) {
+        YouTube.proxyAuth = null
+        Authenticator.setDefault(null)
+        YouTube.proxy = null
+        return
+    }
+    val type = snapshot.typeRaw.toEnum(defaultValue = Proxy.Type.HTTP)
+    val hasAuth = snapshot.username.isNotEmpty() || snapshot.password.isNotEmpty()
+    if (type == Proxy.Type.HTTP) {
+        YouTube.proxyAuth = if (hasAuth) Credentials.basic(snapshot.username, snapshot.password) else null
+        Authenticator.setDefault(null)
+    } else {
+        YouTube.proxyAuth = null
+        Authenticator.setDefault(
+            if (hasAuth) {
+                object : Authenticator() {
+                    override fun getPasswordAuthentication(): PasswordAuthentication =
+                        PasswordAuthentication(snapshot.username, snapshot.password.toCharArray())
+                }
+            } else {
+                null
+            },
+        )
+    }
+    YouTube.proxy = snapshot.url?.let { url ->
+        runCatching { Proxy(type, url.toInetSocketAddress()) }.getOrNull()
+    }
 }
 
 private fun observeDesktopSettingsChanges(context: AppContext) {
@@ -286,5 +310,27 @@ private fun observeDesktopSettingsChanges(context: AppContext) {
             .map { it[HideCleanDuplicatesKey] ?: false }
             .distinctUntilChanged()
             .collect { enabled -> CleanDuplicates.enabled = enabled }
+    }
+
+    platformScope.launch(Dispatchers.IO) {
+        var firstEmission = true
+        context.dataStore.data
+            .map { prefs ->
+                ProxySettingsSnapshot(
+                    enabled = prefs[ProxyEnabledKey] == true,
+                    typeRaw = prefs[ProxyTypeKey],
+                    url = prefs[ProxyUrlKey],
+                    username = prefs[ProxyUsernameKey].orEmpty(),
+                    password = prefs[ProxyPasswordKey].orEmpty(),
+                )
+            }
+            .distinctUntilChanged()
+            .collect { snapshot ->
+                if (firstEmission) {
+                    firstEmission = false
+                    return@collect
+                }
+                applyProxySettings(snapshot)
+            }
     }
 }

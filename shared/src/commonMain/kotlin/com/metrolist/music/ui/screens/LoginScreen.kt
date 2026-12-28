@@ -129,7 +129,8 @@ fun LoginScreen(
                     line.startsWith("***AUTH USER*** =") -> aUser = line.substringAfter("=").trim()
                 }
             }
-        } else if (trimmed.lowercase().startsWith("cookie:")) {
+        // DESKTOP: ignoreCase avoids Turkish dotless-i mismatch on "Cookie:".
+        } else if (trimmed.startsWith("cookie:", ignoreCase = true)) {
             cookie = trimmed.substringAfter(":").trim()
         }
         return AuthData(
