@@ -195,6 +195,11 @@ class DiscordGateway(
 
     private fun createListener(openDeferred: CompletableDeferred<Unit>, wsId: Long): WebSocketListener =
         object : WebSocketListener() {
+            // DESKTOP: the reason Discord gave before the socket went away. Windows often reports the
+            // close as "connection aborted" (onFailure) instead of onClosed; without this, 4004
+            // "authentication failed" turned into a network error and the dead token was sent again.
+            @Volatile
+            private var serverClose: Pair<Int, String>? = null
 
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 if (wsId != activeWebSocketId) return
@@ -222,6 +227,7 @@ class DiscordGateway(
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                 Timber.tag(TAG).i("onClosing: code=%d, reason=%s, wsId=%d", code, reason, wsId)
+                serverClose = code to reason
                 runCatching { webSocket.close(1000, null) }
             }
 
@@ -239,6 +245,10 @@ class DiscordGateway(
                     openDeferred.completeExceptionally(t)
                 }
                 externalScope.launch {
+                    serverClose?.let { (code, reason) ->
+                        handleClose(code, reason, remote = true, closedWebSocketId = wsId)
+                        return@launch
+                    }
                     val code = response?.code ?: 4000
                     val retryAfter = response?.header("Retry-After")
                     val reason = if (retryAfter != null) {

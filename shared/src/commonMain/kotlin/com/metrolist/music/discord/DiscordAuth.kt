@@ -192,8 +192,13 @@ class DiscordAuth(
 
         val errorCode = runCatching { JSONObject(body).optString("error", "") }
             .getOrDefault("")
-        if (status == HttpStatusCode.BadRequest && errorCode == "invalid_grant") {
-            Timber.tag(TAG).w("token exchange: invalid_grant on %s", grantType)
+        // DESKTOP: when refreshing, invalid_client / unauthorized_client are just as final as
+        // invalid_grant: the same token gets the same answer forever. They used to count as a network
+        // failure, so an expired login was retried around the clock.
+        val rejected = errorCode == "invalid_grant" ||
+            (grantType == "refresh_token" && errorCode in setOf("invalid_client", "unauthorized_client"))
+        if (status.value in 400..401 && rejected) {
+            Timber.tag(TAG).w("token exchange: %s on %s", errorCode, grantType)
             throw DiscordAuthException.InvalidGrant()
         }
         Timber.tag(TAG).w(

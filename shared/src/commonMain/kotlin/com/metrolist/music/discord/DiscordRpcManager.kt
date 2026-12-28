@@ -501,8 +501,8 @@ object DiscordRpcManager {
                             auth.refresh(refreshToken)
                         } catch (e: DiscordAuthException.InvalidGrant) {
                             Timber.tag(TAG).w(e, "reconnectWithToken: refresh invalid_grant, logging out")
-                            _lastError.value = "discord_error_token_refresh_failed"
                             logout()
+                            _lastError.value = "discord_error_token_refresh_failed" // DESKTOP: logout() clears it
                             return@withLock
                         } catch (e: Throwable) {
                             Timber.tag(TAG).w(e, "reconnectWithToken: refresh failed, continuing with old token")
@@ -555,8 +555,8 @@ object DiscordRpcManager {
             auth.refresh(refreshToken)
         } catch (e: DiscordAuthException.InvalidGrant) {
             Timber.tag(TAG).w(e, "refreshAndReconnect: refresh token rejected, logging out")
-            _lastError.value = "discord_error_token_refresh_failed"
             logout()
+            _lastError.value = "discord_error_token_refresh_failed" // DESKTOP: logout() clears it
             return
         } catch (e: Throwable) {
             Timber.tag(TAG).e(e, "refreshAndReconnect: token refresh failed")
