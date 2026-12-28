@@ -545,19 +545,26 @@ fun OriginalLyrics(
         selectedIndices.clear()
     }
 
-    LaunchedEffect(lyrics) {
+    val isPlaying by playerConnection.isPlaying.collectAsStateWithLifecycle()
+
+    LaunchedEffect(lyrics, isPlaying) {
         if (lyrics.isNullOrEmpty() || !lyrics.startsWith("[")) {
             currentLineIndex = -1
             return@LaunchedEffect
         }
         while (isActive) {
-            delay(8) // Faster update for word-by-word animation
             val sliderPosition = sliderPositionProvider()
             isSeeking = sliderPosition != null
             val position = sliderPosition ?: playerConnection.player.currentPosition
             currentPlaybackPosition = position
             val lyricsOffset = currentSong?.song?.lyricsOffset ?: 0
             currentLineIndex = findCurrentLineIndex(lines, position + lyricsOffset)
+            // DESKTOP: avoid 125 Hz polling when paused; poll every 250 ms so seeks while paused still update.
+            if (isPlaying || isSeeking) {
+                delay(8) // Faster update for word-by-word animation
+            } else {
+                delay(250)
+            }
         }
     }
 

@@ -120,6 +120,16 @@ private data class BinimumLyricsFetchResult(
     val isWordSync: Boolean,
 )
 
+// DESKTOP: rethrow CancellationException so cancelled lyrics fetches stop instead of trying remaining mirrors.
+internal inline fun <T> runCatchingCancellable(block: () -> T): Result<T> =
+    try {
+        Result.success(block())
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        Result.failure(e)
+    }
+
 object LyricsPlusProvider : LyricsProvider {
     override val name = "LyricsPlus"
     // ISRC format: 2-letter country code + 3-char alphanumeric registrant + 2-digit year + 5-digit designation.
@@ -176,12 +186,12 @@ object LyricsPlusProvider : LyricsProvider {
         artist: String,
         duration: Int,
         album: String?,
-    ): LyricsPlusResponse? = runCatching {
+    ): LyricsPlusResponse? = runCatchingCancellable {
         val response = client.get("$url/v2/lyrics/get") {
             parameter("title", title)
             parameter("artist", artist)
-            // LyricsPlus expects duration in seconds, while MediaMetadata stores milliseconds.
-            if (duration > 0) parameter("duration", duration / 1000)
+            // DESKTOP: duration is already in seconds; dividing by 1000 sent duration=0.
+            if (duration > 0) parameter("duration", duration)
             if (!album.isNullOrBlank()) parameter("album", album)
         }
         if (response.status == HttpStatusCode.OK) response.body<LyricsPlusResponse>() else null
@@ -206,6 +216,7 @@ object LyricsPlusProvider : LyricsProvider {
                     return result
                 }
             } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
                 Timber.tag("LyricsPlus").d(e, "Failed to fetch from $baseUrl")
             }
         }
@@ -226,7 +237,7 @@ object LyricsPlusProvider : LyricsProvider {
         // Search is valid when we have an ISRC, or when metadata (title + artist) is present.
         if (!canUseIsrc && !hasMetadata) return null
 
-        suspend fun requestByTrackMetadata() = runCatching {
+        suspend fun requestByTrackMetadata() = runCatchingCancellable {
             client.get(BINIMUM_API_BASE_URL) {
                 parameter("track", title)
                 parameter("artist", artist)
@@ -235,7 +246,7 @@ object LyricsPlusProvider : LyricsProvider {
             }
         }.getOrNull()
 
-        suspend fun requestByIsrc() = runCatching {
+        suspend fun requestByIsrc() = runCatchingCancellable {
             client.get(BINIMUM_API_BASE_URL) {
                 parameter("isrc", normalizedIsrc)
             }
@@ -252,7 +263,7 @@ object LyricsPlusProvider : LyricsProvider {
 
         if (!response.status.isSuccess()) return null
 
-        val payload = runCatching { response.body<BinimumLyricsApiResponse>() }.getOrNull()
+        val payload = runCatchingCancellable { response.body<BinimumLyricsApiResponse>() }.getOrNull()
             ?: return null
         if (payload.results.isEmpty()) return null
 
@@ -260,11 +271,11 @@ object LyricsPlusProvider : LyricsProvider {
             .firstOrNull { !it.lyricsUrl.isNullOrBlank() }
             ?: return null
         val lyricsUrl = selectedResult.lyricsUrl.orEmpty()
-        val ttml = runCatching {
+        val ttml = runCatchingCancellable {
             client.get(lyricsUrl)
         }.getOrNull()?.let { ttmlResponse ->
             if (ttmlResponse.status.isSuccess()) {
-                runCatching { ttmlResponse.body<String>() }.getOrNull()
+                runCatchingCancellable { ttmlResponse.body<String>() }.getOrNull()
             } else {
                 null
             }
@@ -412,16 +423,16 @@ object LyricsPlusProvider : LyricsProvider {
         artist: String,
         duration: Int,
         album: String?,
-    ): Result<String> = runCatching {
+    ): Result<String> = runCatchingCancellable {
         val binimumResult = fetchBinimumLyricsApi(id, title, artist, duration, album)
         if (binimumResult?.isWordSync == true) {
-            return@runCatching binimumResult.lrc
+            binimumResult.lrc
+        } else {
+            val response = fetchLyrics(title, artist, duration, album)
+            val lyricsPlusLrc = convertToLrc(response)
+            resolveLyricsWithFallback(binimumResult, response, lyricsPlusLrc)
+                ?: throw IllegalStateException("Lyrics unavailable")
         }
-
-        val response = fetchLyrics(title, artist, duration, album)
-        val lyricsPlusLrc = convertToLrc(response)
-        resolveLyricsWithFallback(binimumResult, response, lyricsPlusLrc)
-            ?: throw IllegalStateException("Lyrics unavailable")
     }
 
     private fun resolveLyricsWithFallback(

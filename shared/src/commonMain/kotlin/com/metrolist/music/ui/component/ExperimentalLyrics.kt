@@ -101,6 +101,7 @@ import com.metrolist.music.constants.LyricsClickKey
 import com.metrolist.music.constants.LyricsRomanizeAsMainKey
 import com.metrolist.music.constants.LyricsRomanizeCyrillicByLineKey
 import com.metrolist.music.constants.LyricsRomanizeList
+import com.metrolist.music.constants.LyricsScrollKey
 import com.metrolist.music.constants.LyricsTextPositionKey
 import com.metrolist.music.constants.OpenRouterApiKey
 import com.metrolist.music.constants.OpenRouterBaseUrlKey
@@ -169,6 +170,8 @@ fun ExperimentalLyrics(
     val romanizeAsMain by rememberPreference(LyricsRomanizeAsMainKey, false)
     val romanizeCyrillicByLine by rememberPreference(LyricsRomanizeCyrillicByLineKey, false)
     val respectAgentPositioning by rememberPreference(RespectAgentPositioningKey, true)
+    // DESKTOP: honor the LyricsScrollKey preference in ExperimentalLyrics too.
+    val scrollLyrics by rememberPreference(LyricsScrollKey, true)
     val showIntervalIndicator by rememberPreference(ShowIntervalIndicatorKey, true)
     
     // AI Translation Preferences
@@ -320,7 +323,11 @@ fun ExperimentalLyrics(
     val selectedIndices = remember { mutableStateListOf<Int>() }
     var showMaxSelectionToast by remember { mutableStateOf(false) }
     val isLyricsProviderShown = lyricsEntity != null && lyricsEntity.provider != "Unknown" && lyricsEntity.provider != "Manual" && !isSelectionModeActive
-    var isAutoScrollEnabled by rememberSaveable { mutableStateOf(true) }
+    var isAutoScrollEnabled by rememberSaveable { mutableStateOf(scrollLyrics) }
+
+    LaunchedEffect(scrollLyrics) {
+        isAutoScrollEnabled = scrollLyrics
+    }
 
     BackHandler(enabled = isSelectionModeActive) {
         isSelectionModeActive = false
@@ -338,7 +345,9 @@ fun ExperimentalLyrics(
     var lastMainMaxSeen by remember(lyrics, lines) { mutableIntStateOf(-1) }
     var smoothPositionForSync by remember { mutableLongStateOf(0L) }
 
-    LaunchedEffect(lyrics, lines) {
+    val isPlaying by playerConnection.isPlaying.collectAsStateWithLifecycle()
+
+    LaunchedEffect(lyrics, lines, isPlaying) {
         if (lyrics.isNullOrEmpty() || lines.isEmpty()) {
             activeLineIndices = emptySet()
             return@LaunchedEffect
@@ -348,7 +357,6 @@ fun ExperimentalLyrics(
         var lastUpdateTime = System.currentTimeMillis()
         
         while (isActive) {
-            withFrameNanos { _ -> }
             val now = System.currentTimeMillis()
             val sliderPosition = sliderPositionProvider()
             isSeeking = sliderPosition != null
@@ -444,6 +452,12 @@ fun ExperimentalLyrics(
             
             previousScrollActiveIndices = scrollActiveIndices
             activeLineIndices = newActiveIndices
+            // DESKTOP: pause per-frame updates when paused, polling every 250 ms so seeks still highlight.
+            if (isPlaying || isSeeking) {
+                withFrameNanos { _ -> }
+            } else {
+                delay(250L)
+            }
         }
     }
 
@@ -464,7 +478,7 @@ fun ExperimentalLyrics(
 
     var userManualOffset by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(lyrics, lines) {
-        isAutoScrollEnabled = true
+        isAutoScrollEnabled = scrollLyrics
         userManualOffset = 0f
         scrollTargetIndex = -1
         deferredCurrentLineIndex = 0
@@ -633,7 +647,7 @@ fun ExperimentalLyrics(
                     deferredCurrentLineIndex = target
                     scrollTargetIndex = target
                 }
-                isAutoScrollEnabled = true
+                isAutoScrollEnabled = scrollLyrics
             },
         )
 
@@ -793,7 +807,7 @@ fun ExperimentalLyrics(
                                                     scrollTargetIndex = index
                                                     deferredCurrentLineIndex = index
                                                 }
-                                                isAutoScrollEnabled = true
+                                                isAutoScrollEnabled = scrollLyrics
                                                 lastPreviewTime = 0L
                                             }
                                         },

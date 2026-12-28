@@ -78,6 +78,7 @@ object ZemerLyricsProvider : LyricsProvider {
     override fun isEnabled(context: AppContext): Boolean =
         context.dataStore[EnableZemerKey] ?: true
 
+    // DESKTOP: rethrow CancellationException so cancelled fetches stop instead of iterating all sources.
     override suspend fun getLyrics(
         context: AppContext,
         id: String,
@@ -85,13 +86,13 @@ object ZemerLyricsProvider : LyricsProvider {
         artist: String,
         duration: Int,
         album: String?,
-    ): Result<String> = runCatching {
+    ): Result<String> = runCatchingCancellable {
         val resolved = resolve(id) ?: throw IllegalStateException("Zemer has no lyrics for $id")
         for (source in resolved.sources.sortedWith(compareBy({ it.synced != true }, { rank(it) }))) {
-            val body = runCatching { fetchBody(source) }
+            val body = runCatchingCancellable { fetchBody(source) }
                 .onFailure { Timber.tag("Zemer").d(it, "source ${source.type} failed") }
                 .getOrNull()
-            if (body != null && hasBody(body)) return@runCatching body
+            if (body != null && hasBody(body)) return@runCatchingCancellable body
         }
         throw IllegalStateException("No Zemer source yielded a body")
     }
@@ -171,7 +172,7 @@ object ZemerLyricsProvider : LyricsProvider {
             setBody("""{"query":"{ track(where:{id:$trackId}){ heLyrics enLyrics } }"}""")
         }
         if (r.status != HttpStatusCode.OK) return null
-        val track = runCatching {
+        val track = runCatchingCancellable {
             json.parseToJsonElement(r.bodyAsText()).jsonObject["data"]?.jsonObject?.get("track")?.jsonObject
         }.getOrNull() ?: return null
         return track["heLyrics"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }

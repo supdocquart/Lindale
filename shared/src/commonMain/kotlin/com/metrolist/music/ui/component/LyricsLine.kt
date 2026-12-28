@@ -342,9 +342,11 @@ private fun WordLevelLyrics(
     val textMeasurer = rememberTextMeasurer()
     
     var smoothPosition by remember { mutableLongStateOf(currentPositionState + lyricsOffset) }
+    val isPlaying by playerConnection.isPlaying.collectAsStateWithLifecycle()
     
-    LaunchedEffect(isActiveLine) {
-        if (isActiveLine) {
+    // DESKTOP: stop the per-frame word-sync loop while paused; seeks still update smoothPosition below.
+    LaunchedEffect(isActiveLine, isPlaying) {
+        if (isActiveLine && isPlaying) {
             var lastPlayerPos = playerConnection.player.currentPosition
             var lastUpdateTime = System.currentTimeMillis()
             while (isActive) {
@@ -362,8 +364,8 @@ private fun WordLevelLyrics(
         }
     }
     
-    LaunchedEffect(isActiveLine, currentPositionState) {
-        if (!isActiveLine) {
+    LaunchedEffect(isActiveLine, isPlaying, currentPositionState) {
+        if (!isActiveLine || !isPlaying) {
             smoothPosition = currentPositionState + lyricsOffset
         }
     }

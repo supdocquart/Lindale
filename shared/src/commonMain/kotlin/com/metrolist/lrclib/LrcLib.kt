@@ -3,6 +3,7 @@ package com.metrolist.lrclib
 import com.metrolist.lrclib.models.Track
 import com.metrolist.lrclib.models.bestMatchingFor
 import com.metrolist.lrclib.models.bestMatchingForRelaxed
+import com.metrolist.music.lyrics.runCatchingCancellable
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
@@ -71,12 +72,13 @@ object LrcLib {
         return cleaned.trim()
     }
 
+    // DESKTOP: rethrow CancellationException so cancelled fetches stop instead of trying fallback strategies.
     private suspend fun queryLyricsWithParams(
         trackName: String? = null,
         artistName: String? = null,
         albumName: String? = null,
         query: String? = null,
-    ): List<Track> = runCatching {
+    ): List<Track> = runCatchingCancellable {
         client.get("/api/search") {
             if (query != null) parameter("q", query)
             if (trackName != null) parameter("track_name", trackName)
@@ -139,7 +141,7 @@ object LrcLib {
         artist: String,
         duration: Int,
         album: String? = null,
-    ) = runCatching {
+    ) = runCatchingCancellable {
         val tracks = queryLyrics(artist, title, album)
         val cleanedTitle = cleanTitle(title)
         val cleanedArtist = cleanArtist(artist)
@@ -159,7 +161,7 @@ object LrcLib {
         }
 
         if (res != null) {
-            return@runCatching res.text
+            res.text
         } else {
             throw IllegalStateException("Lyrics unavailable")
         }
@@ -261,7 +263,7 @@ object LrcLib {
     suspend fun lyrics(
         artist: String,
         title: String,
-    ) = runCatching {
+    ) = runCatchingCancellable {
         queryLyrics(artist = artist, title = title, album = null)
     }
 
