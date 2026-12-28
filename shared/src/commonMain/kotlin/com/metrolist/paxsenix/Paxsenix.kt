@@ -1,5 +1,7 @@
 package com.metrolist.paxsenix
 
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import com.metrolist.music.betterlyrics.TTMLParser
 import com.metrolist.paxsenix.models.AppleMusicSearchResponse
 import com.metrolist.paxsenix.models.LyricsResponse
@@ -213,7 +215,7 @@ object Paxsenix {
 
         for ((result, score) in allResults.take(10)) {
             Timber.d("Trying: ${result.displayName} (ID: ${result.id}, dur: ${result.duration}, score: $score)")
-            val lrc = fetchLyricsForTrack(result.id).getOrNull() ?: continue
+            val lrc = fetchLyricsForTrack(result.id).orRethrowCancellation() ?: continue
             if (lrc.isEmpty()) continue
             
             val quality = getQuality(lrc)
@@ -250,13 +252,12 @@ object Paxsenix {
         return 1
     }
 
-    private fun scoreAndFilterResults(
+    internal fun scoreAndFilterResults(
         results: List<SearchResult>,
         title: String,
         artist: String,
         duration: Int
     ): List<Pair<SearchResult, Double>> {
-        val durationMs = duration * 1000
         val cleanupRegex = Regex("""\s*\(.*?\)|\s*\[.*?\]""")
         
         // Cleaned versions for fuzzy matching
@@ -274,11 +275,13 @@ object Paxsenix {
             val resultArtist = result.displayArtist
             
             result.duration?.let { d ->
-                val diff = abs(d - durationMs)
+                // DESKTOP: both are seconds. They used to be compared as seconds against milliseconds, so
+                // every result, the right one included, was marked as a wrong version.
+                val diff = abs(d - duration)
                 when {
-                    diff <= 2000 -> score += 100 // Excellent match
-                    diff <= 5000 -> score += 50  // Good match
-                    diff <= 10000 -> score += 10 // Acceptable match
+                    diff <= 2 -> score += 100 // Excellent match
+                    diff <= 5 -> score += 50  // Good match
+                    diff <= 10 -> score += 10 // Acceptable match
                     else -> score -= 50          // Likely wrong version (Mixed/Edit/etc)
                 }
             }
@@ -315,7 +318,14 @@ object Paxsenix {
         }.sortedByDescending { it.second }.filter { it.second > 0 }.take(10)
     }
 
+    private fun Result<String>.orRethrowCancellation(): String? {
+        exceptionOrNull()?.let { if (it is kotlinx.coroutines.CancellationException) throw it }
+        return getOrNull()
+    }
+
     private suspend fun fetchLyricsForTrack(id: String): Result<String> = runCatching {
+        // DESKTOP: when the song changes the callers' loops stop here instead of "trying" all ten results.
+        currentCoroutineContext().ensureActive()
         Timber.d("Fetching lyrics for track ID: $id")
         
         val response = httpClient.get("/apple-music/lyrics") {
@@ -433,7 +443,7 @@ object Paxsenix {
 
         for ((result, _) in scoredResults.take(5)) {
             Timber.d("Trying lyrics for: ${result.displayName}")
-            val lrc = fetchLyricsForTrack(result.id).getOrNull() ?: continue
+            val lrc = fetchLyricsForTrack(result.id).orRethrowCancellation() ?: continue
             if (lrc.isNotEmpty()) {
                 val quality = getQuality(lrc)
                 collectedLyrics.add(lrc to quality)
