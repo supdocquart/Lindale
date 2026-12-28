@@ -84,6 +84,8 @@ object TTMLParser {
             factory.isNamespaceAware = true
             
             // Not every XML parser supports these hardening features; ignore the ones it rejects.
+            // Lyrics files never need a DOCTYPE; refusing it rules out entity tricks altogether.
+            try { factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) } catch (e: Exception) {}
             try { factory.setFeature("http://xml.org/sax/features/external-general-entities", false) } catch (e: Exception) {}
             try { factory.setFeature("http://xml.org/sax/features/external-parameter-entities", false) } catch (e: Exception) {}
             try { factory.setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false) } catch (e: Exception) {}

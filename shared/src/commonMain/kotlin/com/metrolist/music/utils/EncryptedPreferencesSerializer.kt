@@ -18,7 +18,8 @@ import okio.BufferedSource
 // DESKTOP: the settings file holds the YouTube cookie, Last.fm session, API keys and the proxy
 // password. On Windows it lives under %APPDATA% and is readable by every process of the same user,
 // so the whole file is wrapped with SecretProtector (DPAPI) while DataStore still works with plain
-// Preferences. Backups keep the plain bytes so they stay portable to Android and other computers.
+// Preferences. Backups keep the plain bytes so they stay portable to Android and other computers,
+// but without the sign-in cookie, sessions, passwords and API keys (see backupBytes).
 private val MAGIC = "MLDPAPI1".encodeToByteArray()
 
 private fun ByteArray.hasMagic(): Boolean =
@@ -56,6 +57,26 @@ object EncryptedPreferencesSerializer : OkioSerializer<Preferences> {
             sink.write(bytes)
         }
     }
+
+    /**
+     * DESKTOP: settings for a backup file: plain protobuf (portable to Android and other computers)
+     * without [BACKUP_EXCLUDED_KEYS]. A backup zip gets shared, synced to cloud drives and left in
+     * Downloads; with the YouTube cookie in it, anyone holding the zip had the Google session.
+     */
+    suspend fun backupBytes(fileBytes: ByteArray): ByteArray {
+        val prefs = PreferencesSerializer.readFrom(Buffer().write(plainBytes(fileBytes))).toMutablePreferences()
+        BACKUP_EXCLUDED_KEYS.forEach { prefs.remove(it) }
+        return Buffer().also { PreferencesSerializer.writeTo(prefs, it) }.readByteArray()
+    }
+
+    val BACKUP_EXCLUDED_KEYS: List<Preferences.Key<String>> = listOf(
+        com.metrolist.music.constants.InnerTubeCookieKey,
+        com.metrolist.music.constants.ProxyPasswordKey,
+        com.metrolist.music.constants.LastFMSessionKey,
+        com.metrolist.music.constants.OpenRouterApiKey,
+        com.metrolist.music.constants.DeeplApiKey,
+        com.metrolist.music.constants.ListenTogetherSessionTokenKey,
+    )
 
     /** Returns the plain protobuf bytes of [fileBytes], decrypting them when the file is protected. */
     fun plainBytes(fileBytes: ByteArray): ByteArray {

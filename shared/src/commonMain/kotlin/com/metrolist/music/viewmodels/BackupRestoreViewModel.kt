@@ -88,8 +88,9 @@ class BackupRestoreViewModel constructor(
                 runCatching {
                     context.openOutputStream(uri)?.use {
                         it.buffered().zipOutputStream().use { outputStream ->
-                            // DESKTOP: the settings file may be DPAPI-encrypted; backups must stay portable.
-                            val settingsBytes = EncryptedPreferencesSerializer.plainBytes(
+                            // DESKTOP: the settings file may be DPAPI-encrypted; backups must stay portable
+                            // and must not carry the sign-in cookie or other secrets.
+                            val settingsBytes = EncryptedPreferencesSerializer.backupBytes(
                                 (context.filesDir / "datastore" / SETTINGS_FILENAME).readBytes()
                             )
                             outputStream.putNextEntry(ZipEntry(SETTINGS_FILENAME))
